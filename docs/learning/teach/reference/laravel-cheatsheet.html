@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laravel Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<p class="crumbs">Reference · grows with each lesson</p>
+<h1>Laravel cheat sheet</h1>
+<p class="subtitle">Laravel 13 · Inertia v3 + Vue · run Artisan as <code>lerd artisan …</code></p>
+
+<h2>Request → page</h2>
+<ol class="flow">
+  <li><code>public/index.php</code> → boot (<code>bootstrap/app.php</code>)</li>
+  <li>Middleware (session, CSRF, <code>HandleInertiaRequests</code>)</li>
+  <li class="you">Route in <code>routes/web.php</code></li>
+  <li class="you">Controller method</li>
+  <li class="you"><code>Inertia::render('folder/Page', [...props])</code></li>
+  <li>Vue: <code>resources/js/pages/folder/Page.vue</code></li>
+</ol>
+<p>First visit or refresh returns <b>HTML</b>. A <code>&lt;Link&gt;</code> click (<code>X-Inertia: true</code>) returns <b>JSON</b>. Every request starts from zero.</p>
+<span class="sidenote">Introduced in <a href="../lessons/0001-request-to-page.html">lesson 0001</a>.</span>
+
+<h2>Route</h2>
+<pre>use App\Http\Controllers\RoomController;
+
+Route::get('/rooms', [RoomController::class, 'index'])-&gt;name('rooms.index');
+Route::get('/rooms/{room}', [RoomController::class, 'show'])->name('rooms.show');
+Route::inertia('/about', 'About');   // page only, no controller</pre>
+<p><code>{room}</code> is passed in <b>by position</b>, always as a <b>string</b>. Missing thing? <code>abort_if($x === null, 404);</code></p>
+<span class="sidenote">Route params: <a href="../lessons/0002-params-links-wayfinder.html">lesson 0002</a>.</span>
+
+<h2>Controller</h2>
+<pre>&lt;?php
+
+namespace App\Http\Controllers;      // must match the folder
+
+use Inertia\Inertia;
+use Inertia\Response;
+
+class RoomController extends Controller
+{
+    public function index(): Response
+    {
+        return Inertia::render('rooms/Index', ['rooms' =&gt; [...]]);
+    }
+}</pre>
+<p>Resource method names: <code>index</code> · <code>create</code> · <code>store</code> · <code>show</code> · <code>edit</code> · <code>update</code> · <code>destroy</code>.</p>
+
+<h2>Links + Wayfinder</h2>
+<pre>import { Link } from '@inertiajs/vue3';
+import { index, show } from '@/actions/App/Http/Controllers/RoomController';
+// or by route name: import { show } from '@/routes/rooms';
+
+&lt;Link :href="show(room.id)"&gt;…&lt;/Link&gt;   // XHR + JSON, no reload
+show(1)      // { url: '/rooms/1', method: 'get' }
+show.url(1)  // '/rooms/1'</pre>
+<p><code>&lt;a&gt;</code> = full reload. Regenerate manually: <code>lerd artisan wayfinder:generate --with-form</code>.</p>
+
+<h2>Layouts + shared data</h2>
+<pre>// page: persistent, stays mounted across &lt;Link&gt; visits
+import AppLayout from '@/layouts/AppLayout.vue';
+defineOptions({ layout: AppLayout });
+
+// anywhere: shared props from HandleInertiaRequests::share()
+const page = usePage();
+page.props.name;</pre>
+<p>Wrapping with <code>&lt;AppLayout&gt;</code> in the template means it's <b>recreated every visit</b>, and state and subscriptions are lost. Shared data is sent with <b>every</b> response, so keep it small. App-wide Echo listeners go in the persistent layout.</p>
+<span class="sidenote">Layouts: <a href="../lessons/0003-persistent-layout.html">lesson 0003</a>.</span>
+
+<h2>PHP ↔ JS</h2>
+<table>
+  <tr><th>PHP</th><th>JS</th></tr>
+  <tr><td><code>['a' =&gt; 1]</code></td><td><code>{ a: 1 }</code></td></tr>
+  <tr><td><code>[1, 2]</code></td><td><code>[1, 2]</code></td></tr>
+  <tr><td><code>use Foo\Bar;</code></td><td><code>import Bar</code></td></tr>
+  <tr><td><code>Bar::class</code></td><td><code>'Foo\Bar'</code> (full name string)</td></tr>
+  <tr><td><code>Bar::make()</code> / <code>$x-&gt;y</code></td><td><code>Bar.make()</code> / <code>x.y</code></td></tr>
+  <tr><td><code>collect($a)-&gt;firstWhere('id', 1)</code></td><td><code>a.find(r =&gt; r.id === 1)</code></td></tr>
+  <tr><td><code>(int) $s</code></td><td><code>Number(s)</code></td></tr>
+</table>
+
+<h2>Commands</h2>
+<table>
+  <tr><td><code>lerd artisan route:list --except-vendor</code></td><td>list your routes</td></tr>
+  <tr><td><code>lerd artisan make:controller XController --no-interaction</code></td><td>new controller</td></tr>
+</table>
+
+<h2>“Why is it broken?”</h2>
+<table>
+  <tr><td>Class not found</td><td>missing/wrong <code>namespace</code> or <code>use</code></td></tr>
+  <tr><td>TypeError on return</td><td>wrong <code>Response</code> import; need <code>Inertia\Response</code></td></tr>
+  <tr><td>Blank page, “page not found”</td><td>component name or case ≠ file path</td></tr>
+  <tr><td>404</td><td>route missing: check <code>route:list</code></td></tr>
+  <tr><td>TS: “show is not exported”</td><td>Wayfinder not regenerated (vite worker down)</td></tr>
+</table>
+</main>
+</body>
+</html>

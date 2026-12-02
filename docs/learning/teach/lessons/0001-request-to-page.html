@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From Request to Page</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs">Lesson 0001 · Laravel foundations · backbone: <a href="../../01-routing-controllers-inertia/lesson.md">module 01</a></p>
+<h1>From request to page</h1>
+<p class="subtitle">How a URL becomes a Vue page in Laravel. You'll trace it once, then wire up <code>/rooms</code> yourself.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  Open <code>https://laravel-reverb-example.test/rooms</code> and see <em>General</em> and <em>Random</em>. The data comes from a PHP controller you fixed.
+</div>
+
+<p>Interviewers often ask “what happens when a request hits a Laravel app?” Every feature you build, realtime included, runs inside this path, so it pays to know it first.</p>
+
+<h2>1 · The round trip</h2>
+
+<span class="sidenote">Official version: <a href="https://laravel.com/docs/13.x/lifecycle">Laravel docs → Request Lifecycle</a>.</span>
+<ol class="flow">
+  <li><b>Browser</b> asks for <code>GET /rooms</code></li>
+  <li><b>nginx</b> (run by lerd) hands it to PHP <small>Every request enters through one file: <code>public/index.php</code></small></li>
+  <li><b>Laravel boots</b> using <code>bootstrap/app.php</code> <small>This builds the whole app again for this one request</small></li>
+  <li><b>Middleware</b> runs first: session, CSRF check, <code>HandleInertiaRequests</code></li>
+  <li class="you"><b>Router</b> finds the matching line in <code>routes/web.php</code></li>
+  <li class="you"><b>Controller</b> method runs your code and returns a response</li>
+  <li class="you"><b><code>Inertia::render('rooms/Index', props)</code></b> names a Vue page and its data</li>
+  <li><b>Vue</b> renders <code>resources/js/pages/rooms/Index.vue</code> with those props</li>
+</ol>
+<p>You write the red steps. Laravel does the rest.</p>
+
+<p><strong>Idea 1: every request starts from zero.</strong> PHP builds the app, handles one request and throws everything away. If something must last between requests, it goes in the database, the session or the cache. Keep this in mind for later: Reverb is the opposite, a process that stays running.</p>
+
+<p><strong>Idea 2: first visit and later visits get different responses.</strong>
+<span class="sidenote">See <a href="https://inertiajs.com/docs/v3/core-concepts/the-protocol">Inertia v3 → The Protocol</a>, which includes the exact headers.</span>
+A first visit or hard refresh gets a <em>full HTML document</em> with the page data inside it. After that, clicking an Inertia <code>&lt;Link&gt;</code> sends an XHR request with the header <code>X-Inertia: true</code>. Laravel replies with <em>JSON only</em> (component name and props), and Inertia swaps the page without a reload.</p>
+
+<h2>2 · PHP, read with JavaScript eyes</h2>
+<p>Most of the new syntax maps onto something you already know:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>PHP</th><th>Roughly in JS</th></tr>
+  <tr><td><code>['id' =&gt; 1, 'name' =&gt; 'General']</code></td><td><code>{ id: 1, name: 'General' }</code> <br><small>(PHP uses one “array” type for both lists and objects)</small></td></tr>
+  <tr><td><code>namespace App\Http\Controllers;</code></td><td>the file's module path <br><small>(it must match the folder <code>app/Http/Controllers/</code>)</small></td></tr>
+  <tr><td><code>use Inertia\Inertia;</code></td><td><code>import { Inertia } from 'inertia'</code></td></tr>
+  <tr><td><code>RoomController::class</code></td><td>the class's full name as a string: <code>'App\Http\Controllers\RoomController'</code></td></tr>
+  <tr><td><code>Inertia::render(...)</code> · <code>$room-&gt;name</code></td><td>static call <code>Inertia.render(...)</code> · property <code>room.name</code></td></tr>
+</table>
+</div>
+<span class="sidenote">The namespace → folder rule is <a href="https://www.php-fig.org/psr/psr-4/">PSR-4</a>, set up in this repo's <code>composer.json</code>: <code>"App\\": "app/"</code>.</span>
+<p>The namespace matters more than it looks. Composer finds a class by turning its full name into a file path. If the namespace is missing or wrong, you get <em>“Class not found”</em> even though the file is right there.</p>
+
+<h2>3 · The three pieces</h2>
+<pre><span class="file">routes/web.php</span>use App\Http\Controllers\RoomController;
+
+Route::<mark>get</mark>('/rooms', [RoomController::class, 'index'])-&gt;name('rooms.index');</pre>
+<span class="sidenote">The <code>[Class, 'method']</code> pair tells Laravel which method to call. <code>-&gt;name()</code> gives the route a name, so links don't break if the URL changes. <a href="https://laravel.com/docs/13.x/routing#named-routes">Docs</a>.</span>
+
+<pre><span class="file">app/Http/Controllers/RoomController.php</span>&lt;?php
+
+namespace App\Http\Controllers;
+
+use Inertia\Inertia;
+use Inertia\Response;
+
+class RoomController extends Controller
+{
+    public function index(): Response
+    {
+        return Inertia::render('rooms/Index', [
+            'rooms' =&gt; [
+                ['id' =&gt; 1, 'name' =&gt; 'General'],
+                ['id' =&gt; 2, 'name' =&gt; 'Random'],
+            ],
+        ]);
+    }
+}</pre>
+<span class="sidenote"><code>Inertia::render</code> returns an <code>Inertia\Response</code>. Props become JSON in the browser, so <a href="https://inertiajs.com/docs/v3/the-basics/responses">never put secrets in them</a>.</span>
+
+<pre><span class="file">resources/js/pages/rooms/Index.vue</span>&lt;script setup lang="ts"&gt;
+defineProps&lt;{ rooms: { id: number; name: string }[] }&gt;();
+&lt;/script&gt;
+
+&lt;template&gt;
+    &lt;ul&gt;
+        &lt;li v-for="room in rooms" :key="room.id"&gt;{{ room.name }}&lt;/li&gt;
+    &lt;/ul&gt;
+&lt;/template&gt;</pre>
+
+<h2>4 · Bug hunt: your own draft</h2>
+<p>Your repo already has a commented-out draft in <code>app/Http/Controllers/RoomController.php</code> and <code>routes/web.php</code>. Compare it with section 3, then tick every <em>real</em> bug. Leave the harmless items unticked.</p>
+
+<div class="hunt">
+  <label><input type="checkbox" data-bug="1"><span>The controller file has no <code>namespace</code> line</span><span class="note">Bug: PSR-4 can't find <code>App\Http\Controllers\RoomController</code>, so you get “Class not found”.</span></label>
+  <label><input type="checkbox" data-bug="0"><span>It imports <code>Controller</code> with a <code>use</code> line</span><span class="note">Harmless. Once the namespace is right, <code>Controller</code> is in the same namespace and the import is redundant.</span></label>
+  <label><input type="checkbox" data-bug="1"><span>It imports <code>Illuminate\Support\Facades\Response</code></span><span class="note">Bug: <code>Inertia::render</code> returns <code>Inertia\Response</code>, so the return type check throws a TypeError.</span></label>
+  <label><input type="checkbox" data-bug="0"><span>The method is called <code>index</code></span><span class="note">Correct. <code>index</code> is Laravel's naming convention for “list all”.</span></label>
+  <label><input type="checkbox" data-bug="1"><span>The route uses <code>Route::inertia</code> with a controller</span><span class="note">Bug: <code>Route::inertia</code> takes a page name and has no controller. Use <code>Route::get</code>.</span></label>
+  <label><input type="checkbox" data-bug="1"><span><code>web.php</code> never imports <code>RoomController</code></span><span class="note">Bug: without the <code>use</code> line, PHP looks for a <code>RoomController</code> class in the global namespace.</span></label>
+  <label><input type="checkbox" data-bug="0"><span>Props are passed as a plain PHP array</span><span class="note">Correct. Inertia turns the array into JSON props.</span></label>
+  <button class="btn" type="button">Check my answers</button> <span class="score result"></span>
+</div>
+
+<h2>5 · Do it</h2>
+<ul class="tasks" data-key="0001">
+  <li><input type="checkbox"><span class="label">Fix <code>RoomController.php</code> so it matches section 3: uncomment it and fix the bugs you found.</span></li>
+  <li><input type="checkbox"><span class="label">In <code>routes/web.php</code>, add the <code>use</code> line and replace the commented route with the <code>Route::get</code> version.</span></li>
+  <li><input type="checkbox"><span class="label">Create <code>resources/js/pages/rooms/Index.vue</code>. The folder and file name must match <code>'rooms/Index'</code> exactly, including case.</span></li>
+  <li><input type="checkbox"><span class="label">Run <code>lerd artisan route:list --except-vendor</code> and find <code>rooms.index</code> in the output.</span></li>
+  <li><input type="checkbox"><span class="label">Open <code>https://laravel-reverb-example.test/rooms</code>. You should see two rooms 🎉</span></li>
+  <li><input type="checkbox"><span class="label">Check idea 2 yourself. View the page source (<kbd>Ctrl+U</kbd>) and find your <code>rooms</code> data embedded in the HTML. A plain refresh always returns HTML.</span></li>
+</ul>
+<p class="callout">Stuck on a blank page? Check the browser console. “Page not found” usually means the component name or its case doesn't match the file. If the page shows a PHP error, read the first line: it names the exact class or type problem.</p>
+
+<h2>6 · Recall it</h2>
+<p>Answer from memory. Scrolling back up to check makes it feel easier, but you'll remember less.</p>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>You press <kbd>F5</kbd> on <code>/rooms</code>. What does Laravel send back?</p>
+  <ol class="opts">
+    <li><button class="opt">A full HTML document</button></li>
+    <li><button class="opt">Just a JSON object</button></li>
+    <li><button class="opt">The compiled Vue component</button></li>
+    <li><button class="opt">An empty redirect response</button></li>
+  </ol>
+  <p class="why" hidden>A first visit or hard refresh is a normal browser request, so it gets HTML with the page data embedded. Only XHR requests carrying <code>X-Inertia: true</code> get JSON. <a href="https://inertiajs.com/docs/v3/core-concepts/the-protocol">Protocol docs</a>.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>You store a user's name in a PHP variable during one request. The next request reads that variable. What does it find?</p>
+  <ol class="opts">
+    <li><button class="opt">The value is still there</button></li>
+    <li><button class="opt">Laravel caches it for you</button></li>
+    <li><button class="opt">PHP started fresh; it's gone</button></li>
+    <li><button class="opt">Vue sends it back automatically</button></li>
+  </ol>
+  <p class="why" hidden>Each request boots the app from zero and throws it away afterwards. Anything that must last between requests goes in the database, the session or the cache.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>Where must the class <code>App\Http\Controllers\RoomController</code> live?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>app/Controllers/Http/RoomController.php</code></button></li>
+    <li><button class="opt"><code>app/Http/RoomController/Controller.php</code></button></li>
+    <li><button class="opt"><code>src/App/Http/Controllers/Room.php</code></button></li>
+    <li><button class="opt"><code>app/Http/Controllers/RoomController.php</code></button></li>
+  </ol>
+  <p class="why" hidden>Under PSR-4, <code>App\</code> maps to <code>app/</code>, each namespace segment is a folder, and the class name is the file name.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>You click an Inertia <code>&lt;Link&gt;</code> to <code>/rooms</code>. What comes back?</p>
+  <ol class="opts">
+    <li><button class="opt">The compiled Vue component</button></li>
+    <li><button class="opt">Just a JSON object</button></li>
+    <li><button class="opt">An empty redirect response</button></li>
+    <li><button class="opt">A full HTML document</button></li>
+  </ol>
+  <p class="why" hidden>The XHR request carries <code>X-Inertia: true</code>, so Laravel returns only the page object: component, props, URL and version. Inertia swaps the page with no reload. You'll check this in DevTools → Network in the next lesson.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>Which line renders <code>resources/js/pages/rooms/Index.vue</code>?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>Inertia::render('pages/rooms/Index')</code></button></li>
+    <li><button class="opt"><code>Inertia::render('Rooms/index.vue')</code></button></li>
+    <li><button class="opt"><code>Inertia::render('rooms/Index', $p)</code></button></li>
+    <li><button class="opt"><code>return view('rooms/Index', $p)</code></button></li>
+  </ol>
+  <p class="why" hidden>The name is relative to <code>resources/js/pages/</code>, has no extension and is case-sensitive. <code>view()</code> renders a Blade template, not a Vue page.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/routing">Laravel docs → Routing</a> up to and including “Named Routes”, then <a href="https://inertiajs.com/docs/v3/core-concepts/the-protocol">Inertia → The Protocol</a>. For video, watch the routing and controller episodes of <a href="https://laracasts.com/series/laravel-from-scratch-2026">Laracasts: Laravel From Scratch (2026)</a>. It uses Blade views, but the routes and controllers work exactly as they do here.</p>
+<p>Want more depth and exercises? <a href="../../01-routing-controllers-inertia/lesson.md">Module 01</a> §1–4 covers the same ground in more detail.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> I'm your teacher in the terminal. If a line of PHP looks strange, an error doesn't make sense, or you'd like the “why” behind something, ask. Paste the error and I'll walk you through it. When you're done, tell me how the bug hunt and quiz went so I can pitch the next lesson.</div>
+
+<p>Keep the <a href="../reference/laravel-cheatsheet.html">Laravel cheat sheet</a> open while you work.</p>
+
+<footer class="next">
+  <span>← Start of course</span>
+  <a href="0002-params-links-wayfinder.html">Next: 0002 One room, one URL →</a>
+</footer>
+</main>
+</body>
+</html>

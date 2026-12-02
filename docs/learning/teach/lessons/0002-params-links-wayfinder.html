@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Params, Links, Wayfinder</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0001-request-to-page.html">← Lesson 0001</a> · Lesson 0002 · Laravel foundations · backbone: <a href="../../01-routing-controllers-inertia/lesson.md">module 01</a> §2, §6</p>
+<h1>One room, one URL</h1>
+<p class="subtitle">Route parameters, <code>&lt;Link&gt;</code>, and type-safe URLs with Wayfinder.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  Click <em>General</em> on <code>/rooms</code> and land on <code>/rooms/1</code> without a page reload. Then watch the JSON response arrive in DevTools. <code>/rooms/99</code> should return a 404.
+</div>
+
+<p>Lesson 0001 covered one fixed URL. Real apps have a URL per <em>thing</em>: one per room, one per message, one per user. Later, each room's URL also gives you the name of its private Reverb channel.</p>
+
+<h2>1 · Route parameters</h2>
+<pre><span class="file">routes/web.php</span>Route::get('/rooms/<mark>{room}</mark>', [RoomController::class, 'show'])-&gt;name('rooms.show');</pre>
+<span class="sidenote"><a href="https://laravel.com/docs/13.x/routing#required-parameters">Docs → Required Parameters</a>: “injected … based on their order — the names … do not matter.”</span>
+<p>The <code>{room}</code> placeholder captures whatever sits in that part of the URL. Laravel passes it to your method <strong>by position, not by name</strong>, and it always arrives as a <strong>string</strong>, because URLs are text.</p>
+
+<pre><span class="file">app/Http/Controllers/RoomController.php</span>public function show(string $room): Response
+{
+    $found = collect($this-&gt;rooms())-&gt;firstWhere('id', (int) $room);
+
+    abort_if($found === null, 404);
+
+    return Inertia::render('rooms/Show', ['room' =&gt; $found]);
+}
+
+/**
+ * @return array&lt;int, array{id: int, name: string}&gt;
+ */
+private function rooms(): array
+{
+    return [
+        ['id' =&gt; 1, 'name' =&gt; 'General'],
+        ['id' =&gt; 2, 'name' =&gt; 'Random'],
+    ];
+}</pre>
+<span class="sidenote"><code>collect()</code> wraps an array in a Laravel <a href="https://laravel.com/docs/13.x/collections">Collection</a>, which has chainable helpers similar to JS array methods. <code>firstWhere</code> works like <code>.find(r =&gt; r.id === 1)</code>.</span>
+<span class="sidenote"><a href="https://laravel.com/docs/13.x/helpers#method-abort-if"><code>abort_if</code></a> throws an HTTP exception. Laravel turns it into a 404 response.</span>
+<p>Three new things, each small:</p>
+<ul>
+  <li><code>$this-&gt;rooms()</code> is a <em>private</em> method, so <code>index</code> and <code>show</code> share the same fake data. Change <code>index</code> to use it too.</li>
+  <li>The <code>@return array&lt;…&gt;</code> comment is a PHPDoc <em>array shape</em>. It's like a TS type for an array, and this project's rules ask for one.</li>
+  <li>In <a href="../../02-eloquent/lesson.md">module 02</a>, <em>route model binding</em> replaces all of this with <code>show(Room $room)</code>: Laravel looks up the row and returns a 404 for you. You're writing it by hand first so you know what that feature does for you.</li>
+</ul>
+
+<h2>2 · <code>&lt;a&gt;</code> vs <code>&lt;Link&gt;</code></h2>
+<p>A plain <code>&lt;a&gt;</code> makes the browser throw the page away and fetch a new HTML document. Inertia's <code>&lt;Link&gt;</code> sends an XHR with <code>X-Inertia: true</code>, gets back <strong>JSON</strong> and swaps only the page component. That's idea 2 from <a href="0001-request-to-page.html">lesson 0001</a>, and today you'll see it in DevTools.
+<span class="sidenote"><a href="https://inertiajs.com/docs/v3/the-basics/links">Inertia v3 → Links</a>.</span></p>
+<p>This matters for Reverb later. A full reload kills every open WebSocket subscription on the page. A <code>&lt;Link&gt;</code> visit keeps them alive in a persistent layout.</p>
+
+<h2>3 · Wayfinder: URLs as typed functions</h2>
+<p>You could write <code>href="/rooms/1"</code>, but that string breaks quietly the day someone renames the route. <a href="https://github.com/laravel/wayfinder">Wayfinder</a> reads your PHP routes and <strong>generates TypeScript functions</strong> for them. In this repo, the <code>wayfinder()</code> plugin in <code>vite.config.ts</code> regenerates them whenever a route changes, as long as the lerd <code>vite</code> worker is running.</p>
+<span class="sidenote">Wayfinder is still in beta (0.x), so its API may change before 1.0. <a href="https://github.com/laravel/wayfinder#usage">README → Usage</a>.</span>
+
+<pre><span class="file">resources/js/pages/rooms/Index.vue</span>&lt;script setup lang="ts"&gt;
+import { Link } from '@inertiajs/vue3';
+import { show } from '@/actions/App/Http/Controllers/RoomController';
+
+defineProps&lt;{ rooms: { id: number; name: string }[] }&gt;();
+&lt;/script&gt;
+
+&lt;template&gt;
+    &lt;div&gt;
+        &lt;h1 class="text-2xl font-bold"&gt;Rooms&lt;/h1&gt;
+        &lt;ul&gt;
+            &lt;li v-for="room in rooms" :key="room.id"&gt;
+                &lt;Link :href="<mark>show(room.id)</mark>"&gt;{{ room.name }}&lt;/Link&gt;
+            &lt;/li&gt;
+        &lt;/ul&gt;
+    &lt;/div&gt;
+&lt;/template&gt;</pre>
+<span class="sidenote">The wrapping <code>&lt;div&gt;</code> is optional. Vue 3 allows several root elements (“fragments”). A single root still helps when a parent passes <code>class</code> to the component, or when you use <code>&lt;Transition&gt;</code>.</span>
+
+<div class="table-wrap">
+<table>
+  <tr><th>You write</th><th>You get</th></tr>
+  <tr><td><code>show(1)</code></td><td><code>{ url: '/rooms/1', method: 'get' }</code>. <code>&lt;Link&gt;</code> accepts this object as-is.</td></tr>
+  <tr><td><code>show.url(1)</code></td><td><code>'/rooms/1'</code>, a plain string</td></tr>
+  <tr><td><code>import { show } from '@/actions/App/Http/Controllers/RoomController'</code></td><td>imported by <em>controller method</em></td></tr>
+  <tr><td><code>import { show } from '@/routes/rooms'</code></td><td>imported by <em>route name</em> (<code>rooms.show</code>)</td></tr>
+</table>
+</div>
+<p>Use named imports (<code>{ show }</code>) so routes you never use are tree-shaken out of the bundle. If you rename the URL in <code>web.php</code>, every link updates. If you delete the route, TypeScript flags every place that uses it.</p>
+
+<h2>4 · Do it</h2>
+<ul class="tasks" data-key="0002">
+  <li><input type="checkbox"><span class="label">Add the <code>rooms.show</code> route to <code>routes/web.php</code>.</span></li>
+  <li><input type="checkbox"><span class="label">In <code>RoomController</code>, add the private <code>rooms()</code> method, make <code>index</code> use it, and add <code>show</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Check that Wayfinder picked it up: <code>resources/js/actions/App/Http/Controllers/RoomController.ts</code> should now export <code>show</code>. If it doesn't, the vite worker isn't running. Run <code>lerd artisan wayfinder:generate --with-form</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Create <code>resources/js/pages/rooms/Show.vue</code>. Use a <code>room</code> prop, show <code>room.name</code> in an <code>h1</code>, and add a <code>&lt;Link&gt;</code> back to the list using <code>index()</code> from the same import. </span></li>
+  <li><input type="checkbox"><span class="label">Update <code>Index.vue</code> to match section 3.</span></li>
+  <li><input type="checkbox"><span class="label">Open DevTools → Network, then click <em>General</em>. Find the request to <code>/rooms/1</code>. Check that the request headers include <code>X-Inertia: true</code> and that the response is JSON with <code>"component": "rooms/Show"</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Visit <code>/rooms/99</code> and confirm you get a 404.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> temporarily change one link to a plain <code>&lt;a href="/rooms/1"&gt;</code>. Watch the Network tab do a full document load, then change it back.</span></li>
+</ul>
+<p class="callout">Getting a TypeScript error such as “<code>show</code> is not exported”? Wayfinder hasn't regenerated yet. Use the <code>wayfinder:generate</code> step above. A blank page with “Page not found: rooms/Show” means the file name or case doesn't match.</p>
+
+<h2>5 · Recall it</h2>
+<p>The quiz mixes today's material with lesson 0001. Answer from memory.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>The route is <code>/rooms/{room}</code> and the method is <code>show(string $id)</code>. You visit <code>/rooms/7</code>. What is <code>$id</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Null, because names differ</button></li>
+    <li><button class="opt">The string "7", by position</button></li>
+    <li><button class="opt">The integer 7, auto-cast</button></li>
+    <li><button class="opt">A thrown missing-argument exception</button></li>
+  </ol>
+  <p class="why" hidden>Parameters are injected by position, so the names don't have to match. URL segments are strings, which is why the controller casts with <code>(int)</code>. <a href="https://laravel.com/docs/13.x/routing#required-parameters">Docs</a>.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>Which of these causes a <em>full page reload</em>?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>&lt;Link :href="show(1)"&gt;</code></button></li>
+    <li><button class="opt"><code>&lt;Link href="/rooms/1"&gt;</code></button></li>
+    <li><button class="opt"><code>router.visit('/rooms/1')</code></button></li>
+    <li><button class="opt"><code>&lt;a href="/rooms/1"&gt;</code></button></li>
+  </ol>
+  <p class="why" hidden>Only the plain anchor bypasses Inertia. The other three make XHR visits with <code>X-Inertia: true</code>.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>What does Wayfinder's <code>show(1)</code> return?</p>
+  <ol class="opts">
+    <li><button class="opt">An object with URL and method</button></li>
+    <li><button class="opt">Just the URL as a string</button></li>
+    <li><button class="opt">A Promise resolving the page props</button></li>
+    <li><button class="opt">The room's data fetched from PHP</button></li>
+  </ol>
+  <p class="why" hidden><code>show(1)</code> returns <code>{ url: '/rooms/1', method: 'get' }</code>. Use <code>show.url(1)</code> when you only need the string. Wayfinder never fetches anything; it only builds URLs. <a href="https://github.com/laravel/wayfinder#usage">README</a>.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><code>/rooms/99</code> shouldn't exist. Which line belongs in the controller?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>return null;</code></button></li>
+    <li><button class="opt"><code>return 404;</code></button></li>
+    <li><button class="opt"><code>abort(404);</code></button></li>
+    <li><button class="opt"><code>exit(404);</code></button></li>
+  </ol>
+  <p class="why" hidden><code>abort()</code> throws an HTTP exception, and Laravel renders it as a real 404 response. Returning <code>null</code> or <code>404</code> sends a 200 with the wrong body, and <code>exit</code> kills PHP before Laravel can respond.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span><em>From lesson 0001:</em> where must <code>App\Http\Controllers\RoomController</code> live?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>src/App/Http/Controllers/Room.php</code></button></li>
+    <li><button class="opt"><code>app/Http/Controllers/RoomController.php</code></button></li>
+    <li><button class="opt"><code>app/Controllers/Http/RoomController.php</code></button></li>
+    <li><button class="opt"><code>app/Http/RoomController/Controller.php</code></button></li>
+  </ol>
+  <p class="why" hidden>Under PSR-4, <code>App\</code> maps to <code>app/</code>, each namespace segment is a folder, and the class name is the file name.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span><em>From lesson 0001:</em> you press <kbd>F5</kbd> on <code>/rooms/1</code>. What comes back?</p>
+  <ol class="opts">
+    <li><button class="opt">Just a JSON object</button></li>
+    <li><button class="opt">An empty redirect response</button></li>
+    <li><button class="opt">The compiled Vue component</button></li>
+    <li><button class="opt">A full HTML document</button></li>
+  </ol>
+  <p class="why" hidden>A refresh is a normal browser request, so it gets HTML with the page data embedded. Only <code>&lt;Link&gt;</code> and router visits get JSON.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://inertiajs.com/docs/v3/the-basics/links">Inertia v3 → Links</a> (short), then the <a href="https://github.com/laravel/wayfinder#usage">Wayfinder README → Usage</a>. For the PHP side, read <a href="https://laravel.com/docs/13.x/routing#route-parameters">Laravel → Route Parameters</a>.</p>
+<p>For depth, see <a href="../../01-routing-controllers-inertia/lesson.md">module 01</a> §6–7 (Wayfinder and persistent layouts) and its <a href="../../01-routing-controllers-inertia/exercises.md">exercises</a>.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> If you're unsure why <code>(int)</code> is needed, what <code>collect()</code> really is, or why the TS import path looks like a PHP namespace, ask in the terminal. Tell me your quiz score when you're done. Lesson 0001's score never reached me, so this quiz re-tests it.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">Laravel cheat sheet</a> now includes route parameters, <code>&lt;Link&gt;</code> and Wayfinder.</p>
+
+<footer class="next">
+  <a href="0001-request-to-page.html">← 0001 From request to page</a>
+  <a href="0003-persistent-layout.html">Next: 0003 A shell that stays alive →</a>
+</footer>
+</main>
+</body>
+</html>

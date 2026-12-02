@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Persistent Layout</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0002-params-links-wayfinder.html">← Lesson 0002</a> · Lesson 0003 · Laravel foundations · backbone: <a href="../../01-routing-controllers-inertia/lesson.md">module 01</a> §5, §7</p>
+<h1>A shell that stays alive</h1>
+<p class="subtitle">Persistent layouts and shared data: the place your realtime code will live.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  Both room pages share a header showing the app name, which comes from Laravel's shared data. Text typed into that header <em>survives</em> when you click between rooms. You'll show why by breaking it on purpose.
+</div>
+
+<p>This is the last piece of module 01, and it matters more than it looks. In Part B, the code that listens to Reverb goes in this layout. If you put it in the wrong place, your chat drops its connection every time the user clicks a link.</p>
+
+<h2>1 · Shared data: props every page gets</h2>
+<p>Some data belongs on every page, like the app name or the logged-in user. Instead of adding it in every controller, Laravel adds it once in <code>app/Http/Middleware/HandleInertiaRequests.php</code>. Your repo already has this:
+<span class="sidenote"><a href="https://inertiajs.com/docs/v3/data-props/shared-data">Inertia v3 → Shared Data</a>: “Shared data is automatically merged with the page props provided in your controller.”</span></p>
+<pre><span class="file">app/Http/Middleware/HandleInertiaRequests.php</span>public function share(Request $request): array
+{
+    return [
+        ...parent::share($request),
+        <mark>'name' =&gt; config('app.name'),</mark>
+        'auth' =&gt; ['user' =&gt; $request-&gt;user()],
+    ];
+}</pre>
+<p>This is the middleware from step 4 of the <a href="0001-request-to-page.html">request round trip</a>. It runs on every request, and its array is merged into <em>every</em> page's props. In Vue, any component can read it with <code>usePage()</code>:</p>
+<pre>import { usePage } from '@inertiajs/vue3';
+
+const page = usePage();
+page.props.name;   // "Laravel" (from APP_NAME in .env)</pre>
+<span class="sidenote">The TypeScript types for shared props live in <code>resources/js/types/global.d.ts</code> under <code>sharedPageProps</code>. That's why <code>page.props.name</code> autocompletes.</span>
+<p class="callout"><strong>The cost:</strong> shared data is sent with <em>every single response</em>, including every <code>&lt;Link&gt;</code> click. Keep it small. A list of 500 rooms doesn't belong here, but an app name or a user's id and name does.</p>
+
+<h2>2 · Wrapped vs persistent</h2>
+<p>There are two ways to give pages a common shell. They look almost the same but behave very differently.</p>
+<div class="table-wrap">
+<table>
+  <tr><th></th><th>Wrapped (in the template)</th><th>Persistent (<code>defineOptions</code>)</th></tr>
+  <tr><td>How</td><td><code>&lt;AppLayout&gt;…&lt;/AppLayout&gt;</code> inside each page</td><td><code>defineOptions({ layout: AppLayout })</code></td></tr>
+  <tr><td>On each <code>&lt;Link&gt;</code> visit</td><td>Layout is <strong>destroyed and recreated</strong></td><td>Layout <strong>stays mounted</strong>; only the page inside swaps</td></tr>
+  <tr><td>State (inputs, scroll, open WebSockets)</td><td>lost</td><td>kept</td></tr>
+</table>
+</div>
+<span class="sidenote"><a href="https://inertiajs.com/docs/v3/the-basics/layouts#persistent-layouts">Inertia v3 → Persistent Layouts</a>: wrapping “means the layout is destroyed and recreated on every visit.”</span>
+
+<pre><span class="file">resources/js/layouts/AppLayout.vue</span>&lt;script setup lang="ts"&gt;
+import { Link, usePage } from '@inertiajs/vue3';
+import { onMounted, ref } from 'vue';
+import * as rooms from '@/routes/rooms';
+
+const page = usePage();
+const draft = ref('');
+
+onMounted(() =&gt; console.log('AppLayout mounted'));
+&lt;/script&gt;
+
+&lt;template&gt;
+    &lt;div class="min-h-screen"&gt;
+        &lt;header class="flex items-center gap-4 border-b p-4"&gt;
+            &lt;Link :href="rooms.index()" class="font-bold"&gt;{{ page.props.name }}&lt;/Link&gt;
+            &lt;input v-model="draft" placeholder="Type, then switch rooms…" class="border px-2 py-1" /&gt;
+        &lt;/header&gt;
+        &lt;main class="p-4"&gt;
+            &lt;slot /&gt;
+        &lt;/main&gt;
+    &lt;/div&gt;
+&lt;/template&gt;</pre>
+<span class="sidenote"><code>&lt;slot /&gt;</code> is where the current page renders, the same as a Vue slot anywhere else. The <code>import * as rooms</code> style is the one <a href="0002-params-links-wayfinder.html">we covered after lesson 0002</a>.</span>
+
+<pre><span class="file">resources/js/pages/rooms/Index.vue (and Show.vue)</span>&lt;script setup lang="ts"&gt;
+import AppLayout from '@/layouts/AppLayout.vue';
+// …your existing imports
+
+<mark>defineOptions({ layout: AppLayout });</mark>
+&lt;/script&gt;</pre>
+
+<h2>3 · Do it, then break it</h2>
+<ul class="tasks" data-key="0003">
+  <li><input type="checkbox"><span class="label">Create <code>resources/js/layouts/AppLayout.vue</code> from section 2.</span></li>
+  <li><input type="checkbox"><span class="label">Add <code>defineOptions({ layout: AppLayout })</code> to <code>rooms/Index.vue</code> and <code>rooms/Show.vue</code>.</span></li>
+  <li><input type="checkbox"><span class="label">In <code>Show.vue</code>, change <code>id: string</code> to <code>id: number</code>: PHP's <code>1</code> arrives as the JSON number <code>1</code>.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (persistent):</strong> open the console and go to <code>/rooms</code>. Type something in the header input, click <em>General</em>, then the app name, then <em>Random</em>. Your text should survive every click, and <code>AppLayout mounted</code> should log <em>once</em>.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (wrapped):</strong> in both pages, remove <code>defineOptions</code> and wrap the template in <code>&lt;AppLayout&gt;…&lt;/AppLayout&gt;</code> instead. Repeat the clicks. The text disappears and the log fires on <em>every</em> visit.</span></li>
+  <li><input type="checkbox"><span class="label">Switch back to <code>defineOptions</code>. Then remove the debug <code>console.log</code> and the input, or keep the input as a joke.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> change <code>APP_NAME</code> in <code>.env</code> and reload. The header updates, and no controller changed. That's shared data at work.</span></li>
+</ul>
+<p class="callout">Can't import <code>@/layouts/AppLayout.vue</code>? Check the folder name: <code>layouts</code>, lowercase, inside <code>resources/js/</code>. If <code>page.props.name</code> shows nothing, check <code>APP_NAME</code> in <code>.env</code>.</p>
+
+<h2>4 · Why this matters for Reverb</h2>
+<p>Later you'll write something like <code>useEcho('room.1', 'MessageSent', …)</code>. That call opens a WebSocket subscription when its component mounts and closes it when the component unmounts. Experiment B just showed that a wrapped layout unmounts on every visit, which would mean disconnecting and resubscribing on every click.
+<span class="sidenote"><a href="https://laravel.com/docs/13.x/broadcasting#client-side-installation">Laravel → Broadcasting</a> introduces the <code>useEcho</code> hooks you'll use in Part B.</span>
+Room-specific listeners belong on the room page. App-wide ones belong in the persistent layout: “you were mentioned” notifications, who's online.</p>
+
+<h2>5 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>Where does <code>usePage().props.name</code> come from?</p>
+  <ol class="opts">
+    <li><button class="opt">The RoomController index method</button></li>
+    <li><button class="opt">The layout's own defineProps call</button></li>
+    <li><button class="opt">HandleInertiaRequests's share() method</button></li>
+    <li><button class="opt">Vite reads it from .env</button></li>
+  </ol>
+  <p class="why" hidden>The middleware's <code>share()</code> runs on every request and merges its array into every page's props. <a href="https://inertiajs.com/docs/v3/data-props/shared-data">Docs</a>.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>A persistent layout logs in <code>onMounted</code>. You visit <code>/rooms</code>, then click to <code>/rooms/1</code> and <code>/rooms/2</code>. How many logs do you see?</p>
+  <ol class="opts">
+    <li><button class="opt">One, on the first visit</button></li>
+    <li><button class="opt">Three, one per page visit</button></li>
+    <li><button class="opt">Zero, since layouts never mount</button></li>
+    <li><button class="opt">Two, skipping the first page</button></li>
+  </ol>
+  <p class="why" hidden>Inertia keeps a persistent layout mounted between visits and swaps only the page inside the <code>&lt;slot /&gt;</code>. A wrapped layout would log three times.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>Why put an app-wide Reverb listener in a persistent layout?</p>
+  <ol class="opts">
+    <li><button class="opt">WebSockets connect faster from layouts</button></li>
+    <li><button class="opt">Pages are not allowed to import Echo</button></li>
+    <li><button class="opt">Layouts receive the broadcast events first</button></li>
+    <li><button class="opt">It stays subscribed across page visits</button></li>
+  </ol>
+  <p class="why" hidden>A subscription lives as long as its component does. A persistent layout lives across visits, so the subscription isn't torn down and rebuilt on every click.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>What's the main cost of shared data?</p>
+  <ol class="opts">
+    <li><button class="opt">It is only sent on reloads</button></li>
+    <li><button class="opt">It is sent with every response</button></li>
+    <li><button class="opt">It is cached in local storage</button></li>
+    <li><button class="opt">It is fetched lazily on use</button></li>
+  </ol>
+  <p class="why" hidden>Shared data is included in every response, full page loads and <code>&lt;Link&gt;</code> JSON responses alike, so keep it small. <a href="https://inertiajs.com/docs/v3/data-props/shared-data">Docs</a>: “Shared data should be used sparingly.”</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><em>From 0002:</em> with <code>import { show } from '@/routes/rooms'</code>, what URL does <code>show('rooms.show', 1)</code> build at runtime?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>/rooms/1</code></button></li>
+    <li><button class="opt"><code>/rooms.show/1</code></button></li>
+    <li><button class="opt"><code>/rooms/rooms.show</code></button></li>
+    <li><button class="opt"><code>/rooms/1?name=rooms.show</code></button></li>
+  </ol>
+  <p class="why" hidden>The first argument fills <code>{id}</code>. The route name is already in the import (<code>@/routes/rooms</code> + <code>show</code>), so you never pass it again.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span><em>From 0001:</em> the controller returns <code>['id' =&gt; 1]</code>. What TypeScript type should <code>room.id</code> have in Vue?</p>
+  <ol class="opts">
+    <li><button class="opt"><code>string</code></button></li>
+    <li><button class="opt"><code>number</code></button></li>
+    <li><button class="opt"><code>bigint</code></button></li>
+    <li><button class="opt"><code>unknown</code></button></li>
+  </ol>
+  <p class="why" hidden>Props travel as JSON, and a PHP <code>int</code> becomes a JSON number. The <em>route parameter</em> is a string because it comes from the URL, but the prop you send back is whatever PHP put in the array.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://inertiajs.com/docs/v3/the-basics/layouts">Inertia v3 → Layouts</a> up to “Default Layouts”, then <a href="https://inertiajs.com/docs/v3/data-props/shared-data">Inertia v3 → Shared Data</a>. Both are short.</p>
+<p>For depth, read <a href="../../01-routing-controllers-inertia/lesson.md">module 01</a> §5 and §7, then do its <a href="../../01-routing-controllers-inertia/exercises.md">exercises</a> and the <a href="../../01-routing-controllers-inertia/checkpoint.md">checkpoint</a>. Finishing those closes module 01.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: what <code>...parent::share($request)</code> does, why the layout lives outside <code>pages/</code>, or how to give every page this layout without repeating <code>defineOptions</code>. (There's a <a href="https://inertiajs.com/docs/v3/the-basics/layouts#default-layouts">default layout option</a>; ask me about the trade-off.) Tell me how experiment B went.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">cheat sheet</a> now covers layouts and shared data.</p>
+
+<footer class="next">
+  <a href="0002-params-links-wayfinder.html">← 0002 One room, one URL</a>
+  <span>Next: Eloquent: real rooms from Postgres (module 02)</span>
+</footer>
+</main>
+</body>
+</html>
