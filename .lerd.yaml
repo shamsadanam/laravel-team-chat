@@ -7,7 +7,6 @@ secured: true
 services:
   - mailpit
   - postgres
-  - redis
 workers:
   - queue
   - reverb
