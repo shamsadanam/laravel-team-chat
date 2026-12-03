@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why It Just Works</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0005-query-builder-tinker.html">← Lesson 0005</a> · Lesson 0006 · Laravel foundations · bridge lesson (the course uses this but never teaches it)</p>
+<h1>Why it just works</h1>
+<p class="subtitle">The service container, dependency injection, facades and naming conventions: the “magic” behind every Laravel file you've written.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  You can explain, line by line, how <code>show(Room $room)</code> receives a loaded room: who calls it, who builds the <code>Room</code>, and why a mismatched name gave you an empty one in lesson 0004. That's a common interview question, and now you'll have read the code that answers it.
+</div>
+
+<p>So far you've written methods that Laravel calls, with arguments Laravel fills, using static calls like <code>Route::get</code> that aren't really static. It works, but it's opaque, and opaque is what makes bugs like your all-<code>null</code> room confusing. Four mechanisms explain almost all of it.</p>
+
+<h2>1 · The service container: Laravel's object factory</h2>
+<p>The container is one object (<code>app()</code>) that knows how to <strong>build other objects</strong>. Ask it for a class and it creates one. If that class's constructor needs other classes, it builds those first, recursively.</p>
+<pre>class RoomReport
+{
+    public function __construct(private Request $request) {}   // needs a Request
+}
+
+$report = app(RoomReport::class);   // container sees the constructor, builds a Request, passes it in</pre>
+<p>Nobody configured <code>RoomReport</code>. The container uses PHP <em>reflection</em> (reading a class's type hints at runtime) to work out what to pass. This is called <strong>autowiring</strong>.
+<span class="sidenote">JS analogy: NestJS or Angular dependency injection, where the constructor's types tell the framework what to inject. Laravel does it with PHP type hints instead of decorators.</span></p>
+<p>You can also teach it explicitly, for interfaces or for “only ever create one”:</p>
+<pre>// in a service provider's register()
+$this-&gt;app-&gt;singleton(PresenceTracker::class, fn () =&gt; new PresenceTracker(ttl: 30));</pre>
+
+<h2>2 · Who calls <code>show()</code>?</h2>
+<p>You never write <code>new RoomController</code> or <code>-&gt;show(...)</code>. On <code>GET /rooms/general</code>:</p>
+<ol class="flow">
+  <li>The router matches <code>/rooms/{room}</code> and stores <code>room = "general"</code>.</li>
+  <li class="you"><strong><code>SubstituteBindings</code> middleware</strong> (in the <code>web</code> group by default) looks at <code>show</code>'s parameters. <code>$room</code> is a model <em>and</em> matches <code>{room}</code>, so it runs the lookup from lesson 0004 and replaces <code>"general"</code> with the <code>Room</code> model.</li>
+  <li>The container builds <code>RoomController</code> (autowiring its constructor, if it has one).</li>
+  <li class="you"><strong>Method injection:</strong> for every other type-hinted parameter that isn't already filled, the container builds one: <code>Request</code>, a service class, anything.</li>
+  <li>Your method runs with every argument filled in.</li>
+</ol>
+<p>Here's step 4 in Laravel's source. This is the line that bit you:</p>
+<pre><span class="file">vendor/laravel/framework/src/Illuminate/Routing/ResolvesRouteDependencies.php</span>// If the parameter has a type-hinted class, we will check to see if it is already in
+// the list of parameters. If it is we will just skip it as it is probably a model
+// binding and we do not want to mess with those; otherwise, we resolve it here.
+if ($className &amp;&amp; ! $this-&gt;alreadyInParameters($className, $parameters)) {
+    …
+    : <mark>$this-&gt;container-&gt;make($className);</mark>
+}</pre>
+<p>With the route at <code>{id}</code>, step 2 found no parameter called <code>$id</code> to bind, so no <code>Room</code> was “already in parameters”. Step 4 then did what it does for any class: <code>container-&gt;make(Room::class)</code>, which is just <code>new Room</code>, an empty model. No error, all <code>null</code>. Now you know why.</p>
+<p class="callout"><strong>So you can type-hint almost anything:</strong> <code>show(Request $request, Room $room)</code>, or a service class you wrote. Order doesn't matter for injected classes. Route values bind <em>by name</em> (models) or <em>by position</em> (plain strings).</p>
+
+<h2>3 · Facades: static-looking calls to real objects</h2>
+<p><code>Route::get(...)</code>, <code>DB::table(...)</code> and <code>Inertia::render(...)</code> look like static methods, but they aren't. A facade is a tiny class that forwards each static call to an object living in the container:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>You write</th><th>The facade asks the container for</th><th>Real call</th></tr>
+  <tr><td><code>Route::get(...)</code></td><td><code>'router'</code></td><td><code>app('router')-&gt;get(...)</code></td></tr>
+  <tr><td><code>DB::table(...)</code></td><td><code>'db'</code></td><td><code>app('db')-&gt;table(...)</code></td></tr>
+  <tr><td><code>Inertia::render(...)</code></td><td><code>Inertia\ResponseFactory</code></td><td><code>app(ResponseFactory::class)-&gt;render(...)</code></td></tr>
+</table>
+</div>
+<span class="sidenote">Each facade has one method, <code>getFacadeAccessor()</code>, that returns that name. For example, <code>vendor/laravel/framework/src/Illuminate/Support/Facades/Route.php</code> returns <code>'router'</code>.</span>
+<p><strong>Why bother?</strong> You get short code, and you can swap the real object. In tests (module 12), <code>Event::fake()</code> replaces the object behind the facade with a recorder, so you can assert “a <code>MessageSent</code> was broadcast” without running Reverb.</p>
+<p class="callout"><strong>Don't confuse it with Eloquent:</strong> <code>Room::where()</code> isn't a facade. It's the model's own <code>__callStatic</code> forwarding to a new query (lesson 0005). Both tricks make static calls reach an object, by different routes.</p>
+
+<h2>4 · Conventions: the guesses, and how to override them</h2>
+<p>Laravel guesses from names, and each guess has an escape hatch. You've already met half of these:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>Laravel guesses</th><th>From</th><th>Override</th></tr>
+  <tr><td>Table <code>rooms</code></td><td>class <code>Room</code> (snake case + plural)</td><td><code>#[Table('chat_rooms')]</code></td></tr>
+  <tr><td>Primary key <code>id</code>, auto-incrementing</td><td>default</td><td><code>#[Table(key: 'uuid', incrementing: false)]</code></td></tr>
+  <tr><td><code>created_at</code> / <code>updated_at</code> exist</td><td>default</td><td><code>#[WithoutTimestamps]</code></td></tr>
+  <tr><td>Foreign key <code>owner_id</code></td><td>method <code>owner()</code> (lesson 0004)</td><td><code>belongsTo(User::class, 'creator_id')</code></td></tr>
+  <tr><td>Pivot table <code>room_user</code></td><td>both models, singular, alphabetical</td><td><code>belongsToMany(User::class, 'memberships')</code></td></tr>
+  <tr><td>Route lookup by <code>id</code></td><td><code>getKeyName()</code></td><td><code>{room:slug}</code> or <code>#[RouteKey('slug')]</code></td></tr>
+  <tr><td>Factory <code>RoomFactory</code></td><td>model name + “Factory”</td><td><code>#[UseFactory(ChatRoomFactory::class)]</code></td></tr>
+  <tr><td>File <code>app/Http/Controllers/RoomController.php</code></td><td>namespace <code>App\Http\Controllers</code> (PSR-4 in <code>composer.json</code>)</td><td>none: the namespace <em>must</em> match the folder</td></tr>
+  <tr><td>Vue file <code>pages/rooms/Index.vue</code></td><td><code>Inertia::render('rooms/Index')</code></td><td>Inertia's page resolver in <code>app.ts</code></td></tr>
+</table>
+</div>
+<span class="sidenote">The model attributes live in <code>vendor/laravel/framework/src/Illuminate/Database/Eloquent/Attributes/</code>. List that folder to see all of them.</span>
+<p>The rule of thumb: <strong>follow the convention unless you have a reason not to.</strong> Every override is one more thing a teammate has to discover. When something “can't be found”, the first question is: which guess did Laravel make, and does my name match it?</p>
+
+<h2>5 · See it in tinker</h2>
+<ul class="tasks" data-key="0006">
+  <li><input type="checkbox"><span class="label">In <code>lerd artisan tinker</code>, run <code>app(App\Http\Controllers\RoomController::class)</code>. The container builds your controller.</span></li>
+  <li><input type="checkbox"><span class="label">Run <code>Route::getFacadeRoot()</code> and <code>DB::getFacadeRoot()</code>. Read the class names: those are the real objects behind the facades.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (reproduce the bug):</strong> run <code>app(App\Models\Room::class)</code>. It's an empty <code>Room</code>, exactly what your <code>show()</code> got when the route said <code>{id}</code>.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (method injection):</strong> change <code>show</code> to <code>show(Request $request, Room $room)</code> (import <code>Illuminate\Http\Request</code>) and add <code>dump($request-&gt;path())</code>. Load a room and find the dump in lerd. Then swap the two parameters' order: it still works.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment C (convention):</strong> in tinker, run <code>(new App\Models\Room)-&gt;getTable()</code>, then <code>-&gt;getKeyName()</code>, then <code>-&gt;getRouteKeyName()</code>. Each one is a guess from the table in section 4.</span></li>
+  <li><input type="checkbox"><span class="label">Remove the debug <code>dump</code> and the <code>Request</code> parameter if you don't need them.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> open <code>vendor/inertiajs/inertia-laravel/src/Inertia.php</code>. Find <code>getFacadeAccessor()</code> and predict what <code>Inertia::getFacadeRoot()</code> returns before you run it.</span></li>
+</ul>
+
+<h2>6 · Why this matters for Reverb</h2>
+<p>Channel authorization callbacks (module 07) look like <code>fn (User $user, Room $room) =&gt; …</code>, and they're filled in by the same binding and injection you saw here: <code>{room}</code> in the channel name becomes a <code>Room</code>. <code>broadcast()</code>, <code>Event::dispatch()</code> and <code>Broadcast::channel()</code> are facades, and in module 12 you'll fake them to test realtime features without a WebSocket server.</p>
+
+<h2>7 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>How does the container know what to pass to a class's constructor?</p>
+  <ol class="opts">
+    <li><button class="opt">A config file lists every class</button></li>
+    <li><button class="opt">It reads the type hints by reflection</button></li>
+    <li><button class="opt">The class registers itself on boot</button></li>
+    <li><button class="opt">Composer generates a wiring file</button></li>
+  </ol>
+  <p class="why" hidden>Autowiring: the container inspects the constructor's parameter types at runtime and builds each one, recursively. Config is only needed for interfaces or special setups.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>Which component replaces <code>"general"</code> with a <code>Room</code> model before your controller runs?</p>
+  <ol class="opts">
+    <li><button class="opt">The Room model's constructor</button></li>
+    <li><button class="opt">The HandleInertiaRequests middleware</button></li>
+    <li><button class="opt">Wayfinder's generated route file</button></li>
+    <li><button class="opt">The SubstituteBindings middleware</button></li>
+  </ol>
+  <p class="why" hidden><code>SubstituteBindings</code> (in the <code>web</code> middleware group) performs route model binding. The container's method injection then fills whatever is left.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>What is <code>Route::get(...)</code> really doing?</p>
+  <ol class="opts">
+    <li><button class="opt">Calling get() on app('router')</button></li>
+    <li><button class="opt">Calling a static method on Route</button></li>
+    <li><button class="opt">Writing to routes/web.php at boot</button></li>
+    <li><button class="opt">Registering a Wayfinder function</button></li>
+  </ol>
+  <p class="why" hidden><code>Route</code> is a facade whose accessor is <code>'router'</code>. The static call is forwarded to the real <code>Router</code> object in the container.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>You name a model <code>ChatRoom</code>. Which table does Eloquent look for?</p>
+  <ol class="opts">
+    <li><button class="opt">ChatRoom</button></li>
+    <li><button class="opt">chatrooms</button></li>
+    <li><button class="opt">chat_rooms</button></li>
+    <li><button class="opt">chat_room</button></li>
+  </ol>
+  <p class="why" hidden>The class name in snake case, pluralized: <code>ChatRoom</code> → <code>chat_room</code> → <code>chat_rooms</code>. Override with <code>#[Table('...')]</code>.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span><em>From 0005:</em> <code>Room::all()-&gt;where('slug', 'x')</code>. Where does the filtering happen?</p>
+  <ol class="opts">
+    <li><button class="opt">In Postgres, as a WHERE clause</button></li>
+    <li><button class="opt">In PHP, after loading every row</button></li>
+    <li><button class="opt">In the browser, via Inertia props</button></li>
+    <li><button class="opt">In the query log, after caching</button></li>
+  </ol>
+  <p class="why" hidden><code>all()</code> runs <code>select * from rooms</code> and returns a Collection. The <code>where</code> after it is the Collection version, running in PHP.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span><em>From 0004:</em> what does <code>#[Fillable]</code> protect against?</p>
+  <ol class="opts">
+    <li><button class="opt">SQL injection in where clauses</button></li>
+    <li><button class="opt">Columns being sent to the browser</button></li>
+    <li><button class="opt">Two rows having the same slug</button></li>
+    <li><button class="opt">Users setting columns you didn't allow</button></li>
+  </ol>
+  <p class="why" hidden>It's the mass-assignment allow-list: <code>create($request-&gt;all())</code> may only set listed columns. Hiding columns from the browser is <code>#[Hidden]</code> or <code>only()</code>; SQL injection is handled by bindings.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/container">Service Container</a> through “Automatic Injection”, then <a href="https://laravel.com/docs/13.x/facades">Facades</a> through “How Facades Work”. Revisit <a href="https://laravel.com/docs/13.x/lifecycle">Request Lifecycle</a> from lesson 0001: it reads differently now.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: what a service provider is, when you'd bind an interface to a class, or facades vs injecting the class (a common code-review debate). Tell me what experiment C printed.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">cheat sheet</a> now covers the container, facades and conventions.</p>
+
+<footer class="next">
+  <a href="0005-query-builder-tinker.html">← 0005 Asking the database questions</a>
+  <a href="0007-relationships-n-plus-one.html">0007 Messages, members and N+1 →</a>
+</footer>
+</main>
+</body>
+</html>

@@ -62,7 +62,7 @@ show.url(1)  // '/rooms/1'</pre>
 
 <h2>Layouts + shared data</h2>
 <pre>// page: persistent, stays mounted across &lt;Link&gt; visits
-import AppLayout from '@/layouts/AppLayout.vue';
+import AppLayout from '@/lib/layouts/AppLayout.vue';
 defineOptions({ layout: AppLayout });
 
 // anywhere: shared props from HandleInertiaRequests::share()
@@ -70,6 +70,72 @@ const page = usePage();
 page.props.name;</pre>
 <p>Wrapping with <code>&lt;AppLayout&gt;</code> in the template means it's <b>recreated every visit</b>, and state and subscriptions are lost. Shared data is sent with <b>every</b> response, so keep it small. App-wide Echo listeners go in the persistent layout.</p>
 <span class="sidenote">Layouts: <a href="../lessons/0003-persistent-layout.html">lesson 0003</a>.</span>
+
+<h2>Eloquent: table → page</h2>
+<pre>lerd artisan make:model Room -mfs --no-interaction   // model + migration + factory + seeder
+lerd artisan migrate                                 // run pending migrations
+lerd artisan db:seed --class=RoomSeeder              // fill with factory rows
+
+// migration
+$table-&gt;string('slug')-&gt;unique();
+$table-&gt;foreignId('owner_id')-&gt;constrained('users')-&gt;cascadeOnDelete();
+
+// model
+#[Fillable(['name', 'slug'])]          // mass-assignment allow-list; others silently dropped
+class Room extends Model { use HasFactory; }
+
+// controller
+Room::query()-&gt;orderBy('name')-&gt;get(['id', 'name']);
+public function show(Room $room)       // route {room}: query + 404 for free
+$room-&gt;only('id', 'name');             // send only what the page needs</pre>
+<p>Never edit a migration that ran elsewhere; add a new one. <code>migrate:fresh</code> drops <b>everything</b>, so it's local-only. Binding looks up by <code>getRouteKeyName()</code>, which defaults to <code>id</code>. Slug URLs: <code>{room:slug}</code> (one route) or <code>#[RouteKey('slug')]</code> on the model (all routes).</p>
+<span class="sidenote">Eloquent basics: <a href="../lessons/0004-eloquent-rooms.html">lesson 0004</a>.</span>
+
+<h2>Querying: question vs answer</h2>
+<pre>lerd artisan tinker                       // REPL with the app loaded
+
+Room::query()-&gt;where(…)-&gt;orderBy(…)       // Builder: no SQL yet
+  -&gt;get()          // Collection (maybe empty, never null)
+  -&gt;first()        // model or null
+  -&gt;firstOrFail()  // model or 404
+  -&gt;count() / -&gt;exists() / -&gt;value('name') / -&gt;pluck('name')
+  -&gt;toRawSql()     // print the SQL instead of running it</pre>
+<p>After <code>get()</code>/<code>all()</code> you're in PHP: filter, sort and limit <b>before</b> them. Group <code>orWhere</code> in a closure: <code>where(fn ($q) =&gt; $q-&gt;where(a)-&gt;orWhere(b))</code>.</p>
+<span class="sidenote">Lessons <a href="../lessons/0005-query-builder-tinker.html">0005</a>, <a href="../lessons/0008-querying-across-tables.html">0008</a>.</span>
+
+<h2>Relationships</h2>
+<pre>belongsTo(User::class)        // key on THIS table; guessed from METHOD name: owner() → owner_id
+hasMany(Message::class)       // key on OTHER table; guessed from THIS model: Room → room_id
+belongsToMany(User::class)    // pivot room_user (singular, alphabetical)
+
+$room-&gt;messages               // Collection: loads all
+$room-&gt;messages()             // Builder: refine, then ask
+-&gt;with('user:id,name')        // eager load: N+1 → 2 queries (include id!)
+Model::preventLazyLoading(! app()-&gt;isProduction());</pre>
+<span class="sidenote">Lesson <a href="../lessons/0007-relationships-n-plus-one.html">0007</a>.</span>
+
+<h2>Across tables</h2>
+<table>
+  <tr><td>filter by children</td><td><code>whereHas('messages', fn ($q) =&gt; …)</code> → <code>where exists</code></td></tr>
+  <tr><td>number per parent</td><td><code>select(…)-&gt;withCount('messages')</code> → <code>messages_count</code></td></tr>
+  <tr><td>sort/group by related column</td><td><code>join('users', 'users.id', '=', 'messages.user_id')</code></td></tr>
+  <tr><td>keep parents with no children</td><td><code>leftJoin</code> + <code>count(child.id)</code>, not <code>count(*)</code></td></tr>
+</table>
+<p>On joins: <b>select explicit, qualified columns</b> (<code>select *</code> overwrites <code>id</code>), and qualify every <code>where</code>/<code>orderBy</code>.</p>
+<span class="sidenote">Lesson <a href="../lessons/0008-querying-across-tables.html">0008</a>.</span>
+
+<h2>Raw SQL</h2>
+<pre>DB::select('select … where slug = ?', [$slug]);   // ✓ binding
+DB::select("select … where slug = '$slug'");      // ✗ injectable
+whereRaw('name ilike ?', ["%{$term}%"]);          // ✓ fragments need bindings too
+Room::fromQuery('select …', [...]);               // raw SQL → models
+DB::select('explain analyze …', [...]);           // Index Scan good, Seq Scan on big table bad</pre>
+<p>Bindings protect <b>values</b> only: allow-list column names and sort directions.</p>
+<span class="sidenote">Lesson <a href="../lessons/0009-raw-sql.html">0009</a>.</span>
+
+<h2>Container, facades, conventions</h2>
+<p><code>app(Foo::class)</code> builds Foo and autowires constructor type hints. Controller params: models bind <b>by name</b> to route segments (<code>SubstituteBindings</code>); any other class is built by the container, so a mismatched name gives an empty <code>new Room</code>. Facades forward static calls: <code>Route</code> → <code>app('router')</code>, <code>DB</code> → <code>app('db')</code>. Conventions: <code>Room</code> → <code>rooms</code>, key <code>id</code>, timestamps; override with <code>#[Table]</code>, <code>#[RouteKey]</code>, <code>#[WithoutTimestamps]</code>.</p>
+<span class="sidenote">Lesson <a href="../lessons/0006-container-conventions.html">0006</a>.</span>
 
 <h2>PHP ↔ JS</h2>
 <table>
@@ -95,6 +161,9 @@ page.props.name;</pre>
   <tr><td>TypeError on return</td><td>wrong <code>Response</code> import; need <code>Inertia\Response</code></td></tr>
   <tr><td>Blank page, “page not found”</td><td>component name or case ≠ file path</td></tr>
   <tr><td>404</td><td>route missing: check <code>route:list</code></td></tr>
+  <tr><td><code>could not translate host name</code></td><td>ran <code>php artisan</code>; use <code>lerd artisan</code></td></tr>
+  <tr><td>Model arrives with all fields <code>null</code></td><td>route segment name ≠ method variable (<code>{id}</code> vs <code>$room</code>): you got an empty <code>new Room</code></td></tr>
+  <tr><td><code>SQLSTATE[23505]</code></td><td>unique constraint: that value already exists</td></tr>
   <tr><td>TS: “show is not exported”</td><td>Wayfinder not regenerated (vite worker down)</td></tr>
 </table>
 </main>

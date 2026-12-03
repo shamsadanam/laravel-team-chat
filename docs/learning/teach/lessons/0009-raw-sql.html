@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raw SQL, Safely</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0008-querying-across-tables.html">← Lesson 0008</a> · Lesson 0009 · Laravel foundations · bridge lesson (the course uses this but never teaches it)</p>
+<h1>Raw SQL, safely</h1>
+<p class="subtitle">When Eloquent isn't enough: raw fragments, full raw queries, bindings, SQL injection, and reading <code>EXPLAIN</code>.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  You'll break into your own <code>rooms</code> table with a SQL injection in tinker, then close the hole with one character. You'll also write a “latest message per room” query that the builder can't express cleanly, and prove with <code>EXPLAIN</code> that your lesson 0007 index is actually used.
+</div>
+
+<h2>1 · The spectrum</h2>
+<p>Raw isn't all-or-nothing. Go only as far down this list as the question forces you:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>Level</th><th>Looks like</th><th>You get back</th></tr>
+  <tr><td>Eloquent</td><td><code>Room::query()-&gt;where(…)-&gt;get()</code></td><td>models</td></tr>
+  <tr><td>Query builder</td><td><code>DB::table('rooms')-&gt;where(…)-&gt;get()</code></td><td><code>stdClass</code> rows</td></tr>
+  <tr><td>Raw <em>fragments</em> in a builder</td><td><code>selectRaw</code> · <code>whereRaw</code> · <code>orderByRaw</code> · <code>havingRaw</code> · <code>DB::raw()</code></td><td>whatever the builder returns</td></tr>
+  <tr><td>Fully raw</td><td><code>DB::select('select …', [...])</code></td><td>array of <code>stdClass</code></td></tr>
+</table>
+</div>
+<p>You already used a fragment in lesson 0008: <code>selectRaw('count(messages.id) as message_count')</code>. The builder wrote the rest of the query; you wrote one expression it had no method for.</p>
+
+<h2>2 · Fully raw: the <code>DB</code> methods</h2>
+<pre>DB::select('select id, name from rooms where slug = ?', ['general']);          // array of rows
+DB::select('select id, name from rooms where slug = :slug', ['slug' =&gt; 'general']);  // named
+DB::scalar('select count(*) from messages where room_id = ?', [1]);            // one value
+DB::update('update rooms set name = ? where id = ?', ['Lobby', 1]);           // rows affected (int)
+DB::statement('create index concurrently …');                                  // true/false</pre>
+<span class="sidenote">Want models from raw SQL? <code>Room::fromQuery('select * from rooms where …', [...])</code> runs your SQL and returns <code>Room</code> models.</span>
+<p>Raw results are plain <code>stdClass</code> objects. No casts (so <code>created_at</code> is a string, not a date), no relationships, no <code>#[Hidden]</code>. That's fine for reports, but remember it before you pass them to <code>Inertia::render</code>.</p>
+
+<h2>3 · Bindings: the <code>?</code> is the security</h2>
+<p>A <code>?</code> (or <code>:name</code>) is a <strong>binding</strong>. The SQL text and the values travel to Postgres <em>separately</em>, so a value can never become SQL, whatever it contains. That's the same mechanism every <code>where()</code> uses under the hood (lesson 0005's query log showed it).</p>
+<pre>$slug = "x' or '1'='1";     // what an attacker types into a search box
+
+// ✗ string interpolation: the value becomes part of the SQL
+DB::select("select id, name from rooms where slug = '$slug'");
+// → select … where slug = 'x' or '1'='1'      ← always true: returns EVERY room
+
+// ✓ binding: the value stays a value
+DB::select('select id, name from rooms where slug = ?', [$slug]);
+// → looks for a room whose slug is literally  x' or '1'='1  → none</pre>
+<p class="callout"><strong>The rule:</strong> raw SQL is safe when every value goes through a binding. It's dangerous the moment a <code>$variable</code> appears <em>inside the quotes</em>. That includes the fragments: <code>whereRaw("name ilike '%$term%'")</code> is just as injectable. Write <code>whereRaw('name ilike ?', ["%{$term}%"])</code>.</p>
+
+<h3>What bindings can't protect</h3>
+<p>Bindings work for <em>values</em> only, never for column names, table names, sort directions or SQL keywords. If a user chooses the sort column, check it against an allow-list yourself:</p>
+<pre>$sort = in_array($request-&gt;query('sort'), ['name', 'created_at'], true)
+    ? $request-&gt;query('sort')
+    : 'name';
+
+Room::query()-&gt;orderBy($sort)-&gt;get();</pre>
+
+<h2>4 · When raw is the right tool</h2>
+<p>Postgres can do a lot that the builder has no method for. Raw is the honest choice when the builder version would be harder to read than the SQL.</p>
+
+<h3>Grouping by a computed value</h3>
+<pre>// messages per day: date_trunc is Postgres, not Laravel
+DB::table('messages')
+    -&gt;selectRaw("date_trunc('day', created_at) as day, count(*) as total")
+    -&gt;groupBy('day')
+    -&gt;orderBy('day')
+    -&gt;get();</pre>
+
+<h3>Window functions: “latest message per room”</h3>
+<pre>DB::select(&lt;&lt;&lt;'SQL'
+    select room_id, body, created_at
+    from (
+        select room_id, body, created_at,
+               row_number() over (partition by room_id order by created_at desc) as rn
+        from messages
+    ) ranked
+    where rn = 1
+SQL);</pre>
+<span class="sidenote"><code>&lt;&lt;&lt;'SQL' … SQL</code> is a PHP <em>nowdoc</em>: a multi-line string with no variable interpolation, a good fit for raw SQL. It's like a JS template literal that ignores <code>${}</code>.</span>
+<p><code>row_number() over (partition by room_id …)</code> numbers each room's messages newest-first, and the outer query keeps number 1. It's one pass over the table, and a classic interview question (“top N per group”).</p>
+
+<h3>Asking Postgres how it ran your query</h3>
+<pre>DB::select('explain analyze select * from messages where room_id = ? order by created_at desc limit 50', [1]);
+// … Index Scan Backward using messages_room_id_created_at_index on messages …
+// … Execution Time: 0.05 ms</pre>
+<p><code>EXPLAIN ANALYZE</code> runs the query and reports the plan. <strong>Index Scan</strong> means your <code>(room_id, created_at)</code> index from lesson 0007 is doing its job. <strong>Seq Scan</strong> on a big table means Postgres read every row. When lerd flags a slow query, this is how you find out why.</p>
+<span class="sidenote">On tiny tables Postgres may pick a Seq Scan anyway, because reading 120 rows is cheaper than using an index. Plans change with data size, so test with realistic volumes before drawing conclusions.</span>
+
+<h2>5 · The cost of going raw</h2>
+<div class="table-wrap">
+<table>
+  <tr><th>You lose</th><th>What that means</th></tr>
+  <tr><td>Models</td><td>no casts, relationships, <code>#[Hidden]</code>, or model events (module 09 relies on those)</td></tr>
+  <tr><td>Automatic bindings</td><td>you must remember every <code>?</code> yourself</td></tr>
+  <tr><td>Portability</td><td>Postgres-only SQL breaks on MySQL or SQLite. Fine here, since the stack is fixed, but tests must use Postgres too</td></tr>
+  <tr><td>Readability for teammates</td><td>a big raw query needs a comment saying <em>why</em> the builder wasn't enough</td></tr>
+</table>
+</div>
+
+<h2>6 · Do it in tinker</h2>
+<ul class="tasks" data-key="0009">
+  <li><input type="checkbox"><span class="label">Run the four <code>DB::</code> reads from section 2 (skip <code>update</code> and <code>statement</code>). Note what type each returns.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (inject yourself):</strong> set <code>$slug = "x' or '1'='1";</code> and run the interpolated version from section 3. Count the rooms returned. Then run the bound version.</span></li>
+  <li><input type="checkbox"><span class="label">Do the same with a fragment: <code>Room::query()-&gt;whereRaw("slug = '$slug'")-&gt;count()</code> vs <code>whereRaw('slug = ?', [$slug])</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Run the messages-per-day query. Then run <code>DB::table('messages')-&gt;first()-&gt;created_at</code> and <code>Message::first()-&gt;created_at</code> and compare the types.</span></li>
+  <li><input type="checkbox"><span class="label">Run the latest-message-per-room query. Rewrite it with <code>Message::fromQuery(...)</code>, then call <code>-&gt;load('room')</code> on the result before reading <code>-&gt;first()-&gt;room-&gt;name</code>. (Skip <code>load</code> and lesson 0007's <code>preventLazyLoading</code> will stop you.)</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (EXPLAIN):</strong> run the <code>explain analyze</code> from section 4. Then explain <code>… where body ilike ?</code> with <code>['%hello%']</code>. Which one scans every row, and why?</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> the top <em>3</em> messages per room. Change one number in the window query. Then write the same thing with the builder using <code>fromSub</code>, and decide which version you'd rather review.</span></li>
+</ul>
+<p class="callout">Everything on this list is a <code>select</code>, so nothing changes your data. Don't run the <code>DB::update</code> example or any <code>DB::statement</code> against your dev database just to see what happens.</p>
+
+<h2>7 · Why this matters for Reverb</h2>
+<p>A room list that says “last message: <em>see you at 5</em>” is the latest-message-per-room query. When Reverb pushes a new message, the client updates that line itself. But on page load, and after a reconnect (module 10), the server has to rebuild it for every room in one query. That's where a window function earns its place.</p>
+
+<h2>8 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>Why is <code>DB::select('… where slug = ?', [$slug])</code> safe from injection?</p>
+  <ol class="opts">
+    <li><button class="opt">Laravel escapes quotes in $slug</button></li>
+    <li><button class="opt">DB::select only allows reading</button></li>
+    <li><button class="opt">The value is sent apart from the SQL</button></li>
+    <li><button class="opt">Postgres rejects quotes in values</button></li>
+  </ol>
+  <p class="why" hidden>With a binding, the SQL text and the values go to Postgres separately, so a value can't change the query's structure. Laravel doesn't escape anything; it binds.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>Which of these is injectable?</p>
+  <ol class="opts">
+    <li><button class="opt">whereRaw("name ilike '%$term%'")</button></li>
+    <li><button class="opt">whereRaw('name ilike ?', ["%$term%"])</button></li>
+    <li><button class="opt">where('name', 'ilike', "%$term%")</button></li>
+    <li><button class="opt">DB::select('… ilike ?', ["%$term%"])</button></li>
+  </ol>
+  <p class="why" hidden>Only the first puts the variable inside the SQL string. In the others, <code>"%$term%"</code> builds a <em>value</em> that's passed as a binding, which is safe.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>A user picks the sort column via <code>?sort=</code>. How do you make <code>orderBy</code> safe?</p>
+  <ol class="opts">
+    <li><button class="opt">Pass it as a ? binding</button></li>
+    <li><button class="opt">Wrap it in DB::raw()</button></li>
+    <li><button class="opt">Escape it with addslashes()</button></li>
+    <li><button class="opt">Check it against an allow-list</button></li>
+  </ol>
+  <p class="why" hidden>Bindings only work for values, not identifiers like column names. Allow-list the possible columns and fall back to a default.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span><code>EXPLAIN ANALYZE</code> on a 2-million-row <code>messages</code> query shows <strong>Seq Scan</strong>. What does that suggest?</p>
+  <ol class="opts">
+    <li><button class="opt">The query used the best index</button></li>
+    <li><button class="opt">Postgres read every row; no index fit</button></li>
+    <li><button class="opt">The query results were cached</button></li>
+    <li><button class="opt">The table is split into sequences</button></li>
+  </ol>
+  <p class="why" hidden>A sequential scan reads the whole table. On a big table, that usually means no index matches the <code>where</code> / <code>order by</code>. Compare your columns with your indexes.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><em>From 0008:</em> which keeps rooms that have zero messages?</p>
+  <ol class="opts">
+    <li><button class="opt">join on messages</button></li>
+    <li><button class="opt">whereHas('messages')</button></li>
+    <li><button class="opt">leftJoin on messages</button></li>
+    <li><button class="opt">has('messages')</button></li>
+  </ol>
+  <p class="why" hidden>A left join keeps every row from the left table, filling the right side with <code>NULL</code>. The other three all require at least one message.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span><em>From 0007:</em> which is the cheap way to ask “is this user a member of this room?”</p>
+  <ol class="opts">
+    <li><button class="opt">$room-&gt;members()-&gt;whereKey($id)-&gt;exists()</button></li>
+    <li><button class="opt">$room-&gt;members-&gt;contains($id)</button></li>
+    <li><button class="opt">$room-&gt;members-&gt;where('id', $id)-&gt;count()</button></li>
+    <li><button class="opt">count($room-&gt;members) &gt; 0</button></li>
+  </ol>
+  <p class="why" hidden>The method form builds one <code>exists</code> query in Postgres. Every property form (<code>$room-&gt;members</code>) loads all members into PHP first.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/database#running-queries">Database → Running raw SQL queries</a> and <a href="https://laravel.com/docs/13.x/queries#raw-expressions">Query Builder → Raw expressions</a>. Note the docs' warning about injection in raw methods. For window functions, read the Postgres manual's <a href="https://www.postgresql.org/docs/current/tutorial-window.html">window functions tutorial</a>; for plans, <a href="https://www.postgresql.org/docs/current/using-explain.html">Using EXPLAIN</a>.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: <code>DB::raw</code> vs <code>selectRaw</code>, when to use transactions around raw updates (module 11), or how to add an index Laravel's Blueprint can't express. Tell me how many rooms experiment A returned.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">cheat sheet</a> now has a querying section.</p>
+
+<footer class="next">
+  <a href="0008-querying-across-tables.html">← 0008 Querying across tables</a>
+  <span>Next: forms and validation: create rooms, post messages (module 03)</span>
+</footer>
+</main>
+</body>
+</html>

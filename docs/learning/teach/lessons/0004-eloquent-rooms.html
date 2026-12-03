@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eloquent: Real Rooms</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0003-persistent-layout.html">← Lesson 0003</a> · Lesson 0004 · Laravel foundations · backbone: <a href="../../02-eloquent/lesson.md">module 02</a> §2, §3, §5, §6</p>
+<h1>Rooms that live in Postgres</h1>
+<p class="subtitle">Migration, model, factory, seeder, then route model binding to remove your manual lookup.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  <code>/rooms</code> lists rooms from a real <code>rooms</code> table. <code>/rooms/1</code> works with <em>no</em> lookup code in the controller: you delete the private <code>rooms()</code> array, the <code>collect()-&gt;firstWhere</code> and the <code>abort_if</code>, and Laravel does all three.
+</div>
+
+<p>Your controller currently fakes a database with a PHP array. Today's lesson uses four Eloquent tools, one per file. Each has one job:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>File</th><th>Job</th><th>JS analogy</th></tr>
+  <tr><td>Migration</td><td>Creates the table (schema as code, versioned in git)</td><td>a Prisma/Knex migration</td></tr>
+  <tr><td>Model</td><td>A class mapped to one table: <code>Room</code> → <code>rooms</code></td><td>an ORM entity</td></tr>
+  <tr><td>Factory</td><td>Recipe for a fake row</td><td>a faker-based test fixture builder</td></tr>
+  <tr><td>Seeder</td><td>Script that calls factories to fill the database</td><td>a <code>seed.ts</code> script</td></tr>
+</table>
+</div>
+
+<h2>1 · One command, three files</h2>
+<pre>lerd artisan make:model Room -mfs --no-interaction</pre>
+<p><code>-m</code> migration, <code>-f</code> factory, <code>-s</code> seeder. You get <code>app/Models/Room.php</code>, <code>database/migrations/…_create_rooms_table.php</code>, <code>database/factories/RoomFactory.php</code> and <code>database/seeders/RoomSeeder.php</code>.
+<span class="sidenote">Always <code>lerd artisan</code>, never <code>php artisan</code>: Postgres is only reachable inside lerd's network.</span></p>
+
+<h2>2 · The migration</h2>
+<pre><span class="file">database/migrations/…_create_rooms_table.php</span>Schema::create('rooms', function (Blueprint $table) {
+    $table-&gt;id();
+    $table-&gt;string('name');
+    $table-&gt;string('slug')-&gt;unique();
+    $table-&gt;text('description')-&gt;nullable();
+    <mark>$table-&gt;foreignId('owner_id')-&gt;constrained('users')-&gt;cascadeOnDelete();</mark>
+    $table-&gt;timestamps();
+});</pre>
+<ul>
+  <li><code>-&gt;unique()</code> makes Postgres reject two rooms with the same slug. You'll trigger that on purpose.</li>
+  <li><code>foreignId('owner_id')-&gt;constrained('users')</code> adds the column <em>and</em> a real foreign key. A room can't point at a user that doesn't exist.</li>
+  <li><code>timestamps()</code> adds <code>created_at</code> and <code>updated_at</code>, and Eloquent fills them for you.</li>
+</ul>
+<pre>lerd artisan migrate          # runs pending migrations: creates rooms
+lerd artisan migrate:status   # what has run</pre>
+<p class="callout"><strong>Rule:</strong> never edit a migration that already ran somewhere else, like a teammate's machine or production. Write a new migration instead. <code>migrate:fresh</code> drops <em>every</em> table. It's local-only, and today you don't need it.</p>
+
+<h2>3 · The model</h2>
+<pre><span class="file">app/Models/Room.php</span>&lt;?php
+
+namespace App\Models;
+
+use Database\Factories\RoomFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+<mark>#[Fillable(['name', 'slug', 'description', 'owner_id'])]</mark>
+class Room extends Model
+{
+    /** @use HasFactory&lt;RoomFactory&gt; */
+    use HasFactory;
+
+    public function owner(): BelongsTo
+    {
+        return $this-&gt;belongsTo(User::class, 'owner_id');
+    }
+}</pre>
+<span class="sidenote">Same attribute style as your existing <code>app/Models/User.php</code>. <a href="https://laravel.com/docs/13.x/eloquent#mass-assignment">Laravel → Mass assignment</a>.</span>
+<p>No column list, no table name. Eloquent reads the columns from the database and guesses the table from the class name: <code>Room</code> → <code>rooms</code>.</p>
+<p><code>#[Fillable]</code> is an allow-list. <code>Room::create($request-&gt;all())</code> may only set these columns, so a user can't sneak an <code>id</code> or <code>created_at</code> into a form. Columns that aren't listed are <em>silently dropped</em>.</p>
+<p><code>owner()</code> is your first relationship. You'll do the full set (messages, members) next lesson. For now you need it so the factory knows who owns a room.</p>
+
+<h3>How <code>belongsTo</code> finds the column</h3>
+<p><code>belongsTo</code> needs to know which column on <code>rooms</code> holds the user's id. If you don't pass one, Laravel guesses it from <strong>the name of the method you're writing</strong>, not from <code>User::class</code>:</p>
+<pre>method name  →  snake_case  +  "_"  +  related key (id)
+
+owner()      →  owner_id
+author()     →  author_id
+user()       →  user_id
+createdBy()  →  created_by_id</pre>
+<span class="sidenote">Source: <code>vendor/laravel/framework/src/Illuminate/Database/Eloquent/Concerns/HasRelationships.php</code>, in <code>belongsTo()</code>: <code>Str::snake($relation).'_'.$instance-&gt;getKeyName()</code>.</span>
+<p>Laravel works out the method name at runtime by inspecting the call stack. Your method is called <code>owner</code> and the column is <code>owner_id</code>, so the guess is already correct and these two lines do the same thing:</p>
+<pre>return $this-&gt;belongsTo(User::class);              // guesses owner_id
+return $this-&gt;belongsTo(User::class, 'owner_id');  // says owner_id</pre>
+<p>Writing it out is a choice, not a requirement: it makes it obvious that the column isn't <code>user_id</code>. You <em>must</em> pass it when the method name and the column disagree, for example a method <code>creator()</code> reading the <code>owner_id</code> column. Without the argument, Laravel would look for <code>creator_id</code>, find no such column, and the relationship would always come back <code>null</code>.</p>
+<p class="callout"><strong>Common mix-up:</strong> it's easy to assume the guess comes from the model, so <code>User::class</code> would mean <code>user_id</code>. That's only true when you name the method <code>user()</code>. The <em>method name</em> decides; the model only supplies the <code>_id</code> part. (<code>hasMany</code> works the other way: it guesses from the current model, so a <code>messages()</code> relationship on <code>Room</code> looks for <code>room_id</code>. That's next lesson.)</p>
+
+<h2>4 · Factory and seeder</h2>
+<pre><span class="file">database/factories/RoomFactory.php</span>use App\Models\User;
+use Illuminate\Support\Str;
+
+public function definition(): array
+{
+    $name = fake()-&gt;unique()-&gt;words(2, true);
+
+    return [
+        'name' =&gt; $name,
+        'slug' =&gt; Str::slug($name),
+        'description' =&gt; fake()-&gt;sentence(),
+        <mark>'owner_id' =&gt; User::factory(),</mark>
+    ];
+}</pre>
+<p><code>'owner_id' =&gt; User::factory()</code> means “if nobody gave me an owner, create one”. Passing values to <code>create([...])</code> overrides the recipe:</p>
+<pre><span class="file">database/seeders/RoomSeeder.php</span>use App\Models\Room;
+use App\Models\User;
+
+public function run(): void
+{
+    $owner = User::factory()-&gt;create();
+
+    Room::factory()-&gt;for($owner, 'owner')-&gt;create(['name' =&gt; 'General', 'slug' =&gt; 'general']);
+    Room::factory()-&gt;for($owner, 'owner')-&gt;create(['name' =&gt; 'Random', 'slug' =&gt; 'random']);
+}</pre>
+<pre>lerd artisan db:seed --class=RoomSeeder --no-interaction</pre>
+<span class="sidenote"><code>-&gt;for($owner, 'owner')</code> uses the <code>owner()</code> relationship to fill <code>owner_id</code>, so both rooms share one user.</span>
+
+<h2>5 · Route model binding: delete code</h2>
+<p>Today your <code>show()</code> takes a string, casts it, searches an array and 404s by hand. Type-hint the model instead and Laravel does all of it:</p>
+<pre><span class="file">routes/web.php</span>Route::get('/rooms/<mark>{room}</mark>', [RoomController::class, 'show'])-&gt;name('rooms.show');</pre>
+<pre><span class="file">app/Http/Controllers/RoomController.php</span>use App\Models\Room;
+
+public function index(): Response
+{
+    return Inertia::render('rooms/Index', [
+        'rooms' =&gt; Room::query()-&gt;orderBy('name')-&gt;get(['id', 'name', 'slug']),
+    ]);
+}
+
+public function show(<mark>Room $room</mark>): Response
+{
+    return Inertia::render('rooms/Show', [
+        'room' =&gt; $room-&gt;only('id', 'name', 'slug', 'description'),
+    ]);
+}</pre>
+<span class="sidenote"><a href="https://laravel.com/docs/13.x/routing#route-model-binding">Laravel → Route model binding</a>: the variable name must match the segment name, so <code>{room}</code> goes with <code>$room</code>.</span>
+<p>Laravel sees <code>{room}</code> and the <code>Room</code> type hint, runs <code>select * from rooms where id = ?</code>, and if nothing comes back, returns a 404 before your method runs.</p>
+
+<h3>How does it know to use <code>id</code>?</h3>
+<p><code>show()</code> doesn't decide. It receives a finished <code>Room</code>. The <strong>model</strong> chooses the column, and by default it uses the primary key, <code>id</code>. On <code>GET /rooms/1</code>:</p>
+<ol class="flow">
+  <li><strong>Router:</strong> <code>/rooms/{room}</code> matches, so the <code>room</code> parameter is the string <code>"1"</code>.</li>
+  <li><strong>Implicit binding</strong> (<code>Routing/ImplicitRouteBinding.php</code>): <code>show(Room $room)</code> has a parameter named <code>$room</code>, typed as an Eloquent model, so it binds to <code>{room}</code>.</li>
+  <li class="you"><strong>The model picks the column:</strong> it calls <code>$room-&gt;resolveRouteBinding("1")</code>, which runs <code>where(getRouteKeyName(), "1")-&gt;first()</code>.</li>
+  <li><strong>No row:</strong> a <code>ModelNotFoundException</code> is thrown and becomes a 404. If a row is found, <code>show($room)</code> runs.</li>
+</ol>
+<pre><span class="file">vendor/laravel/framework/src/Illuminate/Database/Eloquent/Model.php</span>public function getRouteKeyName()
+{
+    return static::resolveClassAttribute(RouteKey::class, 'key') ?? <mark>$this-&gt;getKeyName()</mark>;
+}
+
+public function resolveRouteBindingQuery($query, $value, $field = null)
+{
+    return $query-&gt;where(<mark>$field ?? $this-&gt;getRouteKeyName()</mark>, $value);
+}</pre>
+<p><code>$field</code> is <code>null</code> because the route doesn't name a column, and <code>Room</code> has no <code>#[RouteKey]</code> attribute. That leaves <code>getKeyName()</code>, which is <code>'id'</code>, so the query is <code>select * from rooms where id = '1' limit 1</code>.</p>
+<span class="sidenote">In JS terms, it's as if the router ran <code>Room.findOneBy({ [Room.routeKey ?? 'id']: params.room })</code> and sent a 404 on <code>null</code>, before your handler ever ran.</span>
+<p>Three ways to make it use another column:</p>
+<div class="table-wrap">
+<table>
+  <tr><th>Where</th><th>How</th><th>Affects</th></tr>
+  <tr><td>Route</td><td><code>/rooms/{room:slug}</code></td><td>This route only (it fills <code>$field</code>)</td></tr>
+  <tr><td>Model attribute</td><td><code>#[RouteKey('slug')]</code> on <code>Room</code></td><td>Every route that binds <code>Room</code></td></tr>
+  <tr><td>Model method</td><td><code>getRouteKeyName(): string { return 'slug'; }</code></td><td>Same as the attribute; older style</td></tr>
+</table>
+</div>
+<p>The attribute matches the <code>#[Fillable]</code> style you already use. It changes <em>every</em> <code>Room</code> route at once, including the URLs Wayfinder builds. <code>{room:slug}</code> (the stretch task below) changes just one route.</p>
+<p class="callout"><strong>Why <code>get([...])</code> and <code>only(...)</code>?</strong> Without them, Inertia sends <em>every column</em> to the browser. That's harmless for rooms, but it's a habit that leaks emails and tokens the day you do it with <code>User</code>. Send what the page needs.</p>
+<p>Wayfinder regenerates on its own because the route changed. <code>show(room.id)</code> in <code>Index.vue</code> keeps working: the first argument now fills <code>{room}</code> instead of <code>{id}</code>.</p>
+
+<h3>Querying by slug</h3>
+<p>There are two places to do it: in the route, or by hand in a query.</p>
+<p><strong>In the route.</strong> Name the column after a colon:</p>
+<pre><span class="file">routes/web.php</span>Route::get('/rooms/<mark>{room:slug}</mark>', [RoomController::class, 'show'])-&gt;name('rooms.show');</pre>
+<p>The controller doesn't change: <code>show(Room $room)</code> stays the same. <code>:slug</code> fills <code>$field</code> in <code>resolveRouteBindingQuery</code>, so the query becomes <code>where slug = 'general'</code>. Then send the slug in the link:</p>
+<pre><span class="file">resources/js/pages/rooms/Index.vue</span>defineProps&lt;{ rooms: { id: number; name: string; <mark>slug: string</mark> }[] }&gt;();
+
+&lt;Link :href="show(<mark>room.slug</mark>)"&gt;{{ room.name }}&lt;/Link&gt;</pre>
+<p><code>index()</code> already selects <code>slug</code>, so it's in the props. Once Wayfinder regenerates, the URL is <code>/rooms/general</code>. <code>/rooms/1</code> now gives a 404, because <code>"1"</code> is looked up as a slug. To switch <em>every</em> <code>Room</code> route instead, put <code>#[RouteKey('slug')]</code> on the model and keep <code>{room}</code>.</p>
+<p><strong>By hand.</strong> In tinker, jobs, or anywhere without a route:</p>
+<pre>Room::query()-&gt;where('slug', 'general')-&gt;first();        // Room or null
+Room::query()-&gt;where('slug', 'general')-&gt;firstOrFail();  // Room, or a 404 in a request
+Room::query()-&gt;firstWhere('slug', 'general');            // shorthand for the first line</pre>
+<span class="sidenote">Try these in <code>lerd artisan tinker</code> before wiring anything up.</span>
+<p><code>firstOrFail()</code> does the same thing route binding does for you. Use it in a controller when you look something up yourself and a missing row should be a 404.</p>
+
+<h2>6 · Do it, then break it</h2>
+<ul class="tasks" data-key="0004">
+  <li><input type="checkbox"><span class="label">Run <code>make:model Room -mfs</code>. Fill in the migration (section 2), then <code>lerd artisan migrate</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Write the model, factory and seeder (sections 3 and 4). Run <code>db:seed --class=RoomSeeder</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Change the route to <code>{room}</code> and rewrite <code>index()</code> and <code>show()</code> (section 5). Delete the private <code>rooms()</code> method.</span></li>
+  <li><input type="checkbox"><span class="label">In <code>Show.vue</code>, add <code>slug: string; description: string | null</code> to the prop type and show the description under the heading.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (unique):</strong> run the seeder a second time. Read the error: <code>SQLSTATE[23505]</code> is Postgres refusing a second <code>general</code> slug. That one line in the migration did that.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (404 for free):</strong> visit <code>/rooms/999</code>. You get a 404, and no line of your code checks for it.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment C (fillable):</strong> remove <code>'description'</code> from <code>#[Fillable]</code>, run <code>lerd artisan tinker</code>, then <code>Room::create(['name' =&gt; 'Test', 'slug' =&gt; 'test', 'description' =&gt; 'hi', 'owner_id' =&gt; 1])-&gt;description</code>. It's <code>null</code>: silently dropped. Put it back.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> look up rooms by slug (see “Querying by slug” above). Then visit <code>/rooms/1</code> and explain the 404.</span></li>
+</ul>
+<p class="callout">Class <code>RoomFactory</code> not found? Check <code>use Database\Factories\RoomFactory;</code> in the model. If the error is <code>could not translate host name</code>, you ran <code>php artisan</code>, so use <code>lerd artisan</code>. If every field of the room is <code>null</code>, the route says <code>{id}</code> but the method says <code>$room</code>. With no matching name, Laravel doesn't query anything. It hands you an empty <code>new Room</code>, so there's no error and no 404, just nulls. Rename the segment to <code>{room}</code>.</p>
+
+<h2>7 · Why this matters for Reverb</h2>
+<p>A private channel (module 07) asks one question: “may this user listen to room 1?”. Answering it means loading a real <code>Room</code> and checking membership against a real table, and route model binding is how channel authorization receives that <code>Room</code>. The <code>only()</code> habit matters too. Whatever you broadcast is visible to every subscriber, so you decide its shape on purpose.</p>
+
+<h2>8 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>What does <code>make:model Room -mfs</code> create besides the model?</p>
+  <ol class="opts">
+    <li><button class="opt">Controller, form request and policy</button></li>
+    <li><button class="opt">Migration, factory and seeder</button></li>
+    <li><button class="opt">Migration, controller and resource</button></li>
+    <li><button class="opt">Factory, seeder and test file</button></li>
+  </ol>
+  <p class="why" hidden><code>-m</code> migration, <code>-f</code> factory, <code>-s</code> seeder. <code>-c</code> would add a controller.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span><code>description</code> is missing from <code>#[Fillable]</code>. What happens on <code>Room::create([... 'description' =&gt; 'hi'])</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Postgres throws a constraint error</button></li>
+    <li><button class="opt">The whole insert is rolled back</button></li>
+    <li><button class="opt">It is saved, with a log warning</button></li>
+    <li><button class="opt">The value is silently dropped</button></li>
+  </ol>
+  <p class="why" hidden>Fillable is an allow-list for mass assignment. Unlisted keys are ignored, so the row saves with <code>description = null</code>. <a href="https://laravel.com/docs/13.x/eloquent#mass-assignment">Docs</a>.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>Route is <code>/rooms/{room}</code>, method is <code>show(Room $room)</code>. You visit <code>/rooms/999</code> and no row has id 999. What happens?</p>
+  <ol class="opts">
+    <li><button class="opt">404 before your method runs</button></li>
+    <li><button class="opt">Your method gets a null $room</button></li>
+    <li><button class="opt">Your method gets an empty Room</button></li>
+    <li><button class="opt">500 with a TypeError on $room</button></li>
+  </ol>
+  <p class="why" hidden>Implicit route model binding runs the query first and throws a not-found exception, which Laravel turns into a 404. Your method only runs with a real model.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>Why send <code>$room-&gt;only('id', 'name', …)</code> instead of <code>$room</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Inertia cannot serialize models</button></li>
+    <li><button class="opt">only() runs a faster SQL query</button></li>
+    <li><button class="opt">The page gets only what it needs</button></li>
+    <li><button class="opt">Vue cannot read Carbon timestamps</button></li>
+  </ol>
+  <p class="why" hidden>Inertia would happily serialize the whole model. Each column you send ends up in the browser's page JSON, so choose them, especially for models like <code>User</code>.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span><em>From 0003:</em> your layout uses <code>&lt;AppLayout&gt;…&lt;/AppLayout&gt;</code> in the template instead of <code>defineOptions</code>. What happens on each <code>&lt;Link&gt;</code> visit?</p>
+  <ol class="opts">
+    <li><button class="opt">The layout is skipped entirely</button></li>
+    <li><button class="opt">Only the header is re-rendered</button></li>
+    <li><button class="opt">Shared data stops being sent</button></li>
+    <li><button class="opt">The layout is destroyed and rebuilt</button></li>
+  </ol>
+  <p class="why" hidden>A wrapped layout is part of the page component, so it's unmounted with the page. <code>defineOptions({ layout })</code> keeps it mounted.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span><em>From 0002:</em> you rename the route segment from <code>{id}</code> to <code>{room}</code>. What do you change in <code>&lt;Link :href="show(room.id)"&gt;</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Nothing; it fills the first param</button></li>
+    <li><button class="opt">Pass the route name as well</button></li>
+    <li><button class="opt">Switch to show({ id: room.id })</button></li>
+    <li><button class="opt">Replace the Link with an a tag</button></li>
+  </ol>
+  <p class="why" hidden>A positional argument fills the first route parameter, whatever it's called. With <code>{room:slug}</code> you'd pass <code>room.slug</code> instead.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/migrations#creating-tables">Laravel → Migrations: creating tables</a>, <a href="https://laravel.com/docs/13.x/eloquent#mass-assignment">Eloquent: mass assignment</a> and <a href="https://laravel.com/docs/13.x/routing#route-model-binding">Routing: route model binding</a>.</p>
+<p>For depth, read <a href="../../02-eloquent/lesson.md">module 02</a> §2, §3, §5 and §6. Leave §4 (relationships) and §7 (N+1) for lesson 0007.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: why <code>Room::query()</code> instead of <code>Room::orderBy()</code>, what <code>cascadeOnDelete</code> does to a user's rooms, or when you'd write <code>#[Guarded]</code> instead of <code>#[Fillable]</code>. Tell me what experiment A's error said.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">cheat sheet</a> now covers migrations, models and route model binding.</p>
+
+<footer class="next">
+  <a href="0003-persistent-layout.html">← 0003 A shell that stays alive</a>
+  <a href="0005-query-builder-tinker.html">0005 Asking the database questions →</a>
+</footer>
+</main>
+</body>
+</html>

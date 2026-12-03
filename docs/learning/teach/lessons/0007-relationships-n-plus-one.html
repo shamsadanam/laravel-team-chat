@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Messages, Members and N+1</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0006-container-conventions.html">← Lesson 0006</a> · Lesson 0007 · Laravel foundations · backbone: <a href="../../02-eloquent/lesson.md">module 02</a> §1, §4, §7</p>
+<h1>Messages, members and N+1</h1>
+<p class="subtitle">Three tables that point at each other, the relationship methods that walk between them, and the most common performance bug in Laravel.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  A room page shows its last 50 messages with author names, using exactly <strong>2 queries</strong>. You'll first make it run 51 on purpose, watch lerd flag it, and then make Laravel refuse to let it happen again.
+</div>
+
+<h2>1 · The data model</h2>
+<pre>users ──&lt; messages &gt;── rooms
+  │                      │
+  └──────&lt; room_user &gt;───┘      (membership: many-to-many)</pre>
+<div class="table-wrap">
+<table>
+  <tr><th>Table</th><th>Columns</th></tr>
+  <tr><td><code>messages</code></td><td><code>id</code>, <code>room_id</code> → rooms, <code>user_id</code> → users, <code>body</code>, timestamps; index <code>(room_id, created_at)</code></td></tr>
+  <tr><td><code>room_user</code></td><td><code>room_id</code> → rooms, <code>user_id</code> → users, timestamps; primary key <code>(room_id, user_id)</code></td></tr>
+</table>
+</div>
+<p><code>room_user</code> is a <strong>pivot table</strong>. It has no model of its own; each row just says “this user is in this room”. The name follows the convention from lesson 0006: both models, singular, in alphabetical order.</p>
+
+<pre>lerd artisan make:model Message -mf --no-interaction
+lerd artisan make:migration create_room_user_table --no-interaction</pre>
+<pre><span class="file">…_create_messages_table.php</span>Schema::create('messages', function (Blueprint $table) {
+    $table-&gt;id();
+    $table-&gt;foreignId('room_id')-&gt;constrained()-&gt;cascadeOnDelete();
+    $table-&gt;foreignId('user_id')-&gt;constrained()-&gt;cascadeOnDelete();
+    $table-&gt;text('body');
+    $table-&gt;timestamps();
+    <mark>$table-&gt;index(['room_id', 'created_at']);</mark>
+});</pre>
+<pre><span class="file">…_create_room_user_table.php</span>Schema::create('room_user', function (Blueprint $table) {
+    $table-&gt;foreignId('room_id')-&gt;constrained()-&gt;cascadeOnDelete();
+    $table-&gt;foreignId('user_id')-&gt;constrained()-&gt;cascadeOnDelete();
+    $table-&gt;timestamps();
+    <mark>$table-&gt;primary(['room_id', 'user_id']);</mark>
+});</pre>
+<span class="sidenote"><code>constrained()</code> with no argument guesses the table from the column: <code>room_id</code> → <code>rooms</code>. In lesson 0004 you had to write <code>constrained('users')</code> because <code>owner_id</code> would guess <code>owners</code>.</span>
+<p>The <strong>index</strong> serves the hottest query in a chat app, “the latest 50 messages in room X” (<code>where room_id = ? order by created_at desc</code>). The composite <strong>primary key</strong> on the pivot makes joining a room twice impossible, so Postgres enforces it.</p>
+
+<h2>2 · Relationship methods</h2>
+<pre><span class="file">app/Models/Room.php</span>public function messages(): HasMany
+{
+    return $this-&gt;hasMany(Message::class);              // guesses messages.room_id
+}
+
+public function members(): BelongsToMany
+{
+    return $this-&gt;belongsToMany(User::class)-&gt;withTimestamps();   // guesses room_user
+}</pre>
+<pre><span class="file">app/Models/Message.php</span>#[Fillable(['room_id', 'user_id', 'body'])]
+class Message extends Model
+{
+    use HasFactory;
+
+    public function room(): BelongsTo { return $this-&gt;belongsTo(Room::class); }
+    public function user(): BelongsTo { return $this-&gt;belongsTo(User::class); }
+}</pre>
+<pre><span class="file">app/Models/User.php</span>public function messages(): HasMany { return $this-&gt;hasMany(Message::class); }
+public function rooms(): BelongsToMany { return $this-&gt;belongsToMany(Room::class)-&gt;withTimestamps(); }</pre>
+<div class="table-wrap">
+<table>
+  <tr><th>Method</th><th>Key lives on</th><th>Guess comes from</th></tr>
+  <tr><td><code>belongsTo</code></td><td><em>this</em> table (<code>messages.room_id</code>)</td><td>the <strong>method</strong> name: <code>room()</code> → <code>room_id</code> (lesson 0004)</td></tr>
+  <tr><td><code>hasMany</code></td><td>the <em>other</em> table (<code>messages.room_id</code>)</td><td>the <strong>current model</strong>: <code>Room</code> → <code>room_id</code></td></tr>
+  <tr><td><code>belongsToMany</code></td><td>a pivot table (<code>room_user</code>)</td><td>both model names, alphabetical</td></tr>
+</table>
+</div>
+
+<h3>Property vs method: the lesson 0005 idea again</h3>
+<pre>$room-&gt;messages;                                   // property → runs the query → Collection (the answer)
+$room-&gt;messages()-&gt;latest()-&gt;take(50)-&gt;get();      // method → Builder (the question), refine, then ask
+
+$room-&gt;members()-&gt;attach($user);                   // insert into room_user
+$room-&gt;members()-&gt;detach($user);                   // delete from room_user
+$room-&gt;members()-&gt;whereKey($user-&gt;id)-&gt;exists();    // "is a member?": one cheap query</pre>
+<p class="callout"><strong>Rule:</strong> with parentheses you get a <em>Builder</em> scoped to this room (<code>where room_id = 1</code> is already added). Without them, you get <em>every</em> related row, loaded. <code>$room-&gt;messages-&gt;take(50)</code> loads all messages and then keeps 50 in PHP. That's the PHP-vs-SQL trap from lesson 0005 again.</p>
+
+<h2>3 · Fill it with data</h2>
+<pre><span class="file">database/factories/MessageFactory.php</span>public function definition(): array
+{
+    return [
+        'room_id' =&gt; Room::factory(),
+        'user_id' =&gt; User::factory(),
+        'body' =&gt; fake()-&gt;sentence(),
+    ];
+}</pre>
+<pre><span class="file">database/seeders/ChatSeeder.php</span>public function run(): void
+{
+    foreach (Room::all() as $room) {
+        $members = User::factory()-&gt;count(4)-&gt;create();
+        $room-&gt;members()-&gt;attach($members);
+
+        foreach (range(1, 60) as $i) {
+            Message::factory()-&gt;for($room)-&gt;for($members-&gt;random())-&gt;create();
+        }
+    }
+}</pre>
+<pre>lerd artisan migrate
+lerd artisan make:seeder ChatSeeder --no-interaction
+lerd artisan db:seed --class=ChatSeeder --no-interaction</pre>
+<span class="sidenote"><code>-&gt;for($room)</code> works without naming the relationship because <code>Message::room()</code> matches the model name. For <code>owner</code> in lesson 0004 you had to write <code>-&gt;for($owner, 'owner')</code>.</span>
+
+<h2>4 · Show the messages, and meet N+1</h2>
+<pre><span class="file">app/Http/Controllers/RoomController.php</span>public function show(Room $room): Response
+{
+    $messages = $room-&gt;messages()
+        <mark>-&gt;with('user:id,name')</mark>
+        -&gt;latest()
+        -&gt;take(50)
+        -&gt;get();
+
+    return Inertia::render('rooms/Show', [
+        'room' =&gt; $room-&gt;only('id', 'name', 'slug', 'description'),
+        'messages' =&gt; $messages-&gt;reverse()-&gt;values()-&gt;map(fn (Message $m) =&gt; [
+            'id' =&gt; $m-&gt;id,
+            'body' =&gt; $m-&gt;body,
+            'author' =&gt; $m-&gt;user-&gt;name,
+            'sent_at' =&gt; $m-&gt;created_at-&gt;toIso8601String(),
+        ]),
+    ]);
+}</pre>
+<p><code>latest()-&gt;take(50)</code> gets the <em>newest</em> 50; <code>reverse()</code> puts them oldest-first for display. The <code>map</code> runs in PHP, but on 50 rows already chosen by SQL, so that's fine.</p>
+<p>Now remove <code>-&gt;with('user:id,name')</code> and think about what <code>$m-&gt;user-&gt;name</code> does inside the <code>map</code>:</p>
+<pre>select * from messages where room_id = 1 order by created_at desc limit 50   -- 1 query
+select * from users where id = 7 limit 1                                     -- for message 1
+select * from users where id = 3 limit 1                                     -- for message 2
+…                                                                            -- 48 more</pre>
+<p>That's <strong>N+1</strong>: 1 query for the list, plus N for each row's relationship. It's invisible with 3 rows and slow with 3,000. <code>with()</code> is <strong>eager loading</strong>. It collects the 50 user ids and runs <em>one</em> extra query:</p>
+<pre>select id, name from users where id in (7, 3, 12, …)                          -- 1 query, total = 2</pre>
+<span class="sidenote"><code>'user:id,name'</code> loads only those columns. When you list columns you must include <code>id</code>, or Laravel can't match users back to messages.</span>
+
+<h3>Make it impossible to forget</h3>
+<pre><span class="file">app/Providers/AppServiceProvider.php → configureDefaults()</span>Model::preventLazyLoading(! app()-&gt;isProduction());</pre>
+<p>Now any lazy load in development throws <code>LazyLoadingViolationException</code>, naming the model and relationship. Production stays lenient: a slow page beats a broken one.</p>
+
+<h2>5 · Do it, then break it</h2>
+<ul class="tasks" data-key="0007">
+  <li><input type="checkbox"><span class="label">Create the <code>Message</code> model, both migrations and the relationships (sections 1–2). Run <code>lerd artisan migrate</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Write <code>MessageFactory</code> and <code>ChatSeeder</code> and run it once (section 3).</span></li>
+  <li><input type="checkbox"><span class="label">Run <code>lerd composer dump-autoload</code> so tinker knows the new <code>Message</code> model (lesson 0005), then in tinker: <code>Room::find(1)-&gt;members-&gt;pluck('name')</code>, then <code>Room::find(1)-&gt;messages()-&gt;count()</code>. Which one loaded rows?</span></li>
+  <li><input type="checkbox"><span class="label">Update <code>show()</code> (section 4). In <code>Show.vue</code>, add a <code>messages</code> prop and render each one as <em>author: body</em>.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (N+1):</strong> remove <code>with(...)</code>, load a room, and open the request in lerd's queries lens. Count the queries. Lerd's issues list should flag N+1.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (make it loud):</strong> add <code>preventLazyLoading</code> (section 4) and reload: you get an exception. Put <code>with('user:id,name')</code> back and confirm it's 2 queries again.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment C (pivot rule):</strong> in tinker, <code>Room::find(1)-&gt;members()-&gt;attach(User::first())</code>, twice. Read the second error: that's the composite primary key.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> replace the second <code>attach</code> with <code>syncWithoutDetaching([...])</code> and explain why it doesn't fail.</span></li>
+</ul>
+<p class="callout"><code>Base table room_users not found</code>: the pivot name is singular + alphabetical, <code>room_user</code>. A <code>SQLSTATE[23503]</code> foreign key violation means a factory created a child before its parent existed; check <code>-&gt;for(...)</code>.</p>
+
+<h2>6 · Why this matters for Reverb</h2>
+<p>Module 07's private channel asks <code>$room-&gt;members()-&gt;whereKey($user-&gt;id)-&gt;exists()</code> on every subscribe. That's the pivot plus a Builder, never <code>$room-&gt;members</code>, which would load every member. And when a message is broadcast, it carries its author's name. Eager loading is how that payload is built without a query per listener.</p>
+
+<h2>7 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><code>Room::hasMany(Message::class)</code>: which column does Eloquent look for?</p>
+  <ol class="opts">
+    <li><button class="opt">rooms.message_id</button></li>
+    <li><button class="opt">messages.messages_id</button></li>
+    <li><button class="opt">messages.room_id</button></li>
+    <li><button class="opt">room_message.room_id</button></li>
+  </ol>
+  <p class="why" hidden><code>hasMany</code> guesses from the <em>current</em> model: <code>Room</code> → <code>room_id</code>, on the other table. (<code>belongsTo</code> guesses from the method name.)</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>What's the difference between <code>$room-&gt;messages</code> and <code>$room-&gt;messages()</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Loaded Collection vs a Builder to refine</button></li>
+    <li><button class="opt">Cached result vs a fresh query result</button></li>
+    <li><button class="opt">Builder vs a Collection of every row</button></li>
+    <li><button class="opt">No difference; it's only a style choice</button></li>
+  </ol>
+  <p class="why" hidden>The property runs the query and returns (and caches) all related rows. The method returns a Builder already scoped to the room, so you can add <code>latest()</code>, <code>take()</code> or <code>exists()</code> before running it.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>50 messages, each showing <code>$m-&gt;user-&gt;name</code>, with no <code>with()</code>. How many queries?</p>
+  <ol class="opts">
+    <li><button class="opt">1</button></li>
+    <li><button class="opt">2</button></li>
+    <li><button class="opt">50</button></li>
+    <li><button class="opt">51</button></li>
+  </ol>
+  <p class="why" hidden>1 for the messages, plus 1 lazy load per message for its user: N+1 = 51. With <code>with('user')</code> it's 2.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>Why must <code>with('user:id,name')</code> include <code>id</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Postgres rejects a select without id</button></li>
+    <li><button class="opt">To match each user to its messages</button></li>
+    <li><button class="opt">Inertia needs ids for Vue keys</button></li>
+    <li><button class="opt">Eloquent caches users by their id</button></li>
+  </ol>
+  <p class="why" hidden>Eager loading runs one query for all users, then pairs each user with messages by comparing <code>users.id</code> with <code>messages.user_id</code>. Without <code>id</code>, nothing matches.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><em>From 0006:</em> why does <code>show(Request $request, Room $room)</code> receive a <code>Request</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Request is a global variable</button></li>
+    <li><button class="opt">The route passes it by position</button></li>
+    <li><button class="opt">The container injects it by type</button></li>
+    <li><button class="opt">Inertia adds it to every method</button></li>
+  </ol>
+  <p class="why" hidden>Method injection: every type-hinted class that isn't a bound route value is built by the container, here the current request.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span><em>From 0005:</em> what does <code>-&gt;first()</code> return when nothing matches?</p>
+  <ol class="opts">
+    <li><button class="opt">null</button></li>
+    <li><button class="opt">An empty Collection</button></li>
+    <li><button class="opt">An empty model</button></li>
+    <li><button class="opt">It throws a 404</button></li>
+  </ol>
+  <p class="why" hidden><code>first()</code> → <code>null</code>; <code>get()</code> → empty Collection; <code>firstOrFail()</code> → throws (404 in a request).</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/eloquent-relationships#one-to-many">Relationships → One to Many</a>, <a href="https://laravel.com/docs/13.x/eloquent-relationships#many-to-many">Many to Many</a> and <a href="https://laravel.com/docs/13.x/eloquent-relationships#eager-loading">Eager Loading</a>. For depth, read <a href="../../02-eloquent/lesson.md">module 02</a> §4, §7 and §8, then do its <a href="../../02-eloquent/exercises.md">exercises</a>.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: <code>with</code> vs <code>load</code>, why the index is <code>(room_id, created_at)</code> and not the other way round, or when you'd give a pivot table its own model. Tell me how many queries experiment A showed.</div>
+
+<footer class="next">
+  <a href="0006-container-conventions.html">← 0006 Why it just works</a>
+  <a href="0008-querying-across-tables.html">0008 Querying across tables →</a>
+</footer>
+</main>
+</body>
+</html>

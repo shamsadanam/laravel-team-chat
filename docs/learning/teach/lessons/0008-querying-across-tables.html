@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Querying Across Tables</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0007-relationships-n-plus-one.html">← Lesson 0007</a> · Lesson 0008 · Laravel foundations · bridge lesson (the course uses this but never teaches it)</p>
+<h1>Querying across tables</h1>
+<p class="subtitle">Relationship queries (<code>whereHas</code>, <code>withCount</code>) and SQL joins (<code>join</code>, <code>leftJoin</code>, <code>groupBy</code>): what each one sends to Postgres, and how to choose.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  You can answer the questions a chat app's room list needs (“rooms I'm in”, “rooms with activity in the last hour”, “message count per room, including empty rooms”) two ways each, read the SQL each produces, and explain which you'd ship.
+</div>
+
+<p>Lesson 0007 walked relationships <em>from one model</em>: <code>$room-&gt;messages()</code>. Most real screens ask questions about <em>many</em> rows using another table: “which rooms have…”, “how many … per room”. There are two toolkits, and you need both.</p>
+
+<h2>1 · Two kinds of question</h2>
+<div class="table-wrap">
+<table>
+  <tr><th>Question shape</th><th>Example</th><th>Reach for</th></tr>
+  <tr><td>Filter parents by their children</td><td>rooms that have a message from Ada</td><td><code>whereHas</code></td></tr>
+  <tr><td>A number per parent</td><td>each room with its message count</td><td><code>withCount</code> / <code>withMax</code></td></tr>
+  <tr><td>Show related data</td><td>messages with author names</td><td><code>with()</code> (lesson 0007)</td></tr>
+  <tr><td>Columns from two tables in <em>one row</em>, or sort/group by a related column</td><td>messages sorted by author name; a report</td><td><code>join</code> / <code>leftJoin</code></td></tr>
+</table>
+</div>
+
+<h2>2 · Relationship queries: Eloquent writes the SQL</h2>
+<h3><code>whereHas</code>: filter by related rows</h3>
+<pre>// rooms with any message in the last hour
+Room::query()
+    -&gt;whereHas('messages', fn ($q) =&gt; $q-&gt;where('created_at', '&gt;=', now()-&gt;subHour()))
+    -&gt;get();</pre>
+<pre>select * from "rooms" where exists (
+    select * from "messages"
+    where "rooms"."id" = "messages"."room_id"
+      and "created_at" &gt;= '2026-12-03 09:00:00'
+)</pre>
+<p>The closure receives a Builder for <code>messages</code>, already linked to each room. You add conditions exactly as in lesson 0005. Relatives: <code>has('messages')</code> (at least one, no conditions), <code>doesntHave('messages')</code> and <code>whereDoesntHave(...)</code>.</p>
+<span class="sidenote">“Rooms I'm a member of” is just <code>$user-&gt;rooms()</code>, because the relationship already is that question. Use <code>whereHas('members', …)</code> when the user isn't the starting point.</span>
+
+<h3><code>withCount</code> and friends: a number per row</h3>
+<pre>Room::query()
+    -&gt;select('id', 'name')                           // before withCount, not get([...])
+    -&gt;withCount('messages')                          // adds messages_count
+    -&gt;withMax('messages', 'created_at')              // adds messages_max_created_at
+    -&gt;orderByDesc('messages_max_created_at')         // most recently active first
+    -&gt;get();</pre>
+<span class="sidenote"><code>withCount</code> sets the select list itself (<code>rooms.*</code> plus its subqueries) when none exists yet, and <code>get([...])</code> only applies columns when the list is still empty. So columns passed to <code>get</code> are silently ignored here. Use <code>select()</code> first.</span>
+<pre>select "id", "name",
+  (select count(*) from "messages" where "rooms"."id" = "messages"."room_id") as "messages_count",
+  (select max("created_at") from "messages" where …) as "messages_max_created_at"
+from "rooms" order by "messages_max_created_at" desc</pre>
+<p>Each one becomes a <em>subquery in the select</em>, so you still get one <code>Room</code> per row, now with extra attributes. Constrain it like <code>whereHas</code>: <code>withCount(['messages as recent_count' =&gt; fn ($q) =&gt; $q-&gt;where(…)])</code>.</p>
+
+<h2>3 · Joins: you write the SQL shape</h2>
+<p>A join glues rows from two tables into one wider row. Use one when you need related columns <em>in the same row</em>, usually to sort, group or filter by them.</p>
+<pre>Message::query()
+    -&gt;join('users', 'users.id', '=', 'messages.user_id')
+    -&gt;where('messages.room_id', 1)
+    -&gt;orderBy('users.name')                 // ← sorting by a related column: needs the join
+    -&gt;select('messages.id', 'messages.body', 'users.name as author')
+    -&gt;get();</pre>
+<p>Each result is still a <code>Message</code> model, carrying an extra <code>author</code> attribute from the joined table.</p>
+
+<h3>Two join bugs everyone hits</h3>
+<p><strong>Ambiguous column.</strong> Both tables have <code>id</code>, <code>created_at</code> and <code>updated_at</code>. Write <code>-&gt;orderBy('created_at')</code> or <code>-&gt;where('created_at', …)</code> on a join and Postgres refuses: <code>SQLSTATE[42702]: column reference "created_at" is ambiguous</code>. Qualify every column as <code>table.column</code>, for example <code>orderBy('messages.created_at')</code>.
+<span class="sidenote">Eloquent's <code>latest()</code> with no argument qualifies itself when the query has a join (<code>Eloquent/Builder.php</code>, <code>latest()</code>), so it won't trip this. <code>DB::table()-&gt;latest()</code> and every <code>where</code>/<code>orderBy</code> you write will.</span></p>
+<p><strong>The silent <code>id</code> swap.</strong> Leave out <code>select(...)</code> and you get <code>select *</code>. Both tables' columns come back, and when two have the same name <em>the last one wins</em>. Your <code>Message</code>'s <code>id</code> is now the <em>user's</em> id. There's no error, just wrong data, and an update on that model would hit the wrong row. <strong>Always <code>select</code> explicit, qualified columns on a join.</strong></p>
+
+<h3><code>leftJoin</code> + <code>groupBy</code>: counting, including zeros</h3>
+<pre>Room::query()
+    -&gt;leftJoin('messages', 'messages.room_id', '=', 'rooms.id')
+    -&gt;select('rooms.id', 'rooms.name')
+    -&gt;selectRaw('count(messages.id) as message_count')
+    -&gt;groupBy('rooms.id', 'rooms.name')
+    -&gt;get();</pre>
+<ul>
+  <li><code>join</code> (inner) keeps only rooms that <em>have</em> messages. <code>leftJoin</code> keeps every room and fills message columns with <code>NULL</code> when there are none.</li>
+  <li><code>count(messages.id)</code> counts non-null ids, so an empty room gets <code>0</code>. <code>count(*)</code> would count the one all-<code>NULL</code> row and say <code>1</code>. That's a classic bug.</li>
+  <li><code>groupBy</code> collapses each room's many joined rows into one. Postgres requires every selected column that isn't aggregated to appear in <code>groupBy</code> (or to depend on a grouped primary key).</li>
+</ul>
+<span class="sidenote"><code>selectRaw</code> is a small piece of raw SQL inside a builder query. It's safe here because no user input is involved. Lesson 0009 covers raw SQL properly.</span>
+<p>This gives the same answer as <code>withCount('messages')</code>, with a different SQL shape. Which brings us to choosing.</p>
+
+<h3><code>Model::query()</code> vs <code>DB::table()</code></h3>
+<p>Both builders have <code>join</code>, <code>where</code> and <code>groupBy</code>. <code>Room::query()</code> returns <code>Room</code> models (with casts, relationships and <code>#[Hidden]</code>). <code>DB::table('rooms')</code> returns plain <code>stdClass</code> objects: no model and no casts, slightly lighter. Use <code>DB::table</code> for reports and aggregates where you don't need model behaviour.</p>
+
+<h2>4 · Where groups: the <code>orWhere</code> trap</h2>
+<p>Any multi-condition query can hit this, joined or not:</p>
+<pre>// "rooms in this user's list named like 'gen' OR 'ran'". Looks right, isn't:
+$user-&gt;rooms()-&gt;where('name', 'ilike', '%gen%')-&gt;orWhere('name', 'ilike', '%ran%')-&gt;get();
+// … where room_user.user_id = 5 and name ilike '%gen%' <mark>or</mark> name ilike '%ran%'
+//   → AND binds tighter: returns EVERY room named like 'ran', member or not</pre>
+<pre>// group the ORs in a closure → parentheses in SQL
+$user-&gt;rooms()-&gt;where(fn ($q) =&gt; $q
+    -&gt;where('name', 'ilike', '%gen%')
+    -&gt;orWhere('name', 'ilike', '%ran%')
+)-&gt;get();
+// … where room_user.user_id = 5 and (name ilike '%gen%' or name ilike '%ran%')</pre>
+<p class="callout"><strong>Security angle:</strong> that first version is how “only my rooms” queries leak other people's rooms. Any <code>orWhere</code> next to a scoping condition goes inside a closure. Check it with <code>toRawSql()</code>.</p>
+
+<h2>5 · Choosing</h2>
+<div class="table-wrap">
+<table>
+  <tr><th>Need</th><th>Default choice</th><th>Why</th></tr>
+  <tr><td>Filter by related rows</td><td><code>whereHas</code></td><td>Reads like the question; <code>EXISTS</code> never duplicates rows (a join can)</td></tr>
+  <tr><td>Count/max per parent</td><td><code>withCount</code> / <code>withMax</code></td><td>Returns real models; no <code>groupBy</code> to get wrong</td></tr>
+  <tr><td>Show related data</td><td><code>with()</code></td><td>Two simple queries; data stays nested</td></tr>
+  <tr><td>Sort or group by a related column</td><td><code>join</code></td><td>Eloquent relationships can't put the related column in the outer query</td></tr>
+  <tr><td>Reports over many rows</td><td><code>DB::table</code> + joins</td><td>One query, flat rows, no model overhead</td></tr>
+</table>
+</div>
+<p>Defaults aren't laws. On large tables, a <code>whereHas</code> with a correlated subquery can lose to a join. You find out by measuring: lerd's queries lens shows each query's time, and Postgres's <code>EXPLAIN ANALYZE</code> (lesson 0009) shows why.</p>
+
+<h2>6 · Do it in tinker</h2>
+<ul class="tasks" data-key="0008">
+  <li><input type="checkbox"><span class="label">Create an empty room: <code>Room::factory()-&gt;create(['name' =&gt; 'Empty', 'slug' =&gt; 'empty'])</code>. You need it for the zero cases.</span></li>
+  <li><input type="checkbox"><span class="label">Run the <code>whereHas</code> and <code>withCount</code>/<code>withMax</code> queries from section 2. Add <code>-&gt;toRawSql()</code> in place of <code>-&gt;get()</code> and compare with the SQL shown above.</span></li>
+  <li><input type="checkbox"><span class="label">Run the <code>leftJoin</code> count from section 3. Does <em>Empty</em> show <code>0</code>? Change <code>count(messages.id)</code> to <code>count(*)</code> and see it become <code>1</code>. Then change <code>leftJoin</code> to <code>join</code>: where did <em>Empty</em> go?</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment A (ambiguous):</strong> on the section 3 messages join, add <code>-&gt;orderBy('created_at')</code>. Read the <code>42702</code> error, then fix it with <code>orderBy('messages.created_at')</code>. Then try <code>-&gt;latest()</code> with no argument: why doesn't it fail?</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment B (id swap):</strong> run the messages join <em>without</em> <code>select(...)</code>, take <code>-&gt;first()</code>, and compare its <code>id</code> with <code>user_id</code>. Explain what happened.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Experiment C (orWhere leak):</strong> run both versions from section 4 with <code>-&gt;toRawSql()</code> for a user who is in only one room. Find the missing parentheses.</span></li>
+  <li><input type="checkbox"><span class="label">Write, both ways (<code>withCount</code> <em>and</em> <code>leftJoin</code> + <code>groupBy</code>), “each room with how many <em>members</em> it has”. Hint: the join goes through <code>room_user</code>.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> on <code>/rooms</code>, show each room's message count and sort by most recently active. Check lerd's queries lens: how many queries?</span></li>
+</ul>
+
+<h2>7 · Why this matters for Reverb</h2>
+<p>The capstone's room list shows unread counts per room. That's a constrained <code>withCount</code> over messages newer than your last-read marker, joined through <code>room_user</code>. When a new message arrives over Reverb, you'll bump that count on the client instead of re-running the query, so you need to know exactly what the server-side number means.</p>
+
+<h2>8 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>What SQL does <code>whereHas('messages', …)</code> produce?</p>
+  <ol class="opts">
+    <li><button class="opt">An inner join on messages</button></li>
+    <li><button class="opt">A where exists subquery</button></li>
+    <li><button class="opt">A second query with where in</button></li>
+    <li><button class="opt">A left join plus a group by</button></li>
+  </ol>
+  <p class="why" hidden><code>whereHas</code> adds <code>where exists (select … from messages where rooms.id = messages.room_id …)</code>. That's why it never duplicates parent rows.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>A room has no messages. With <code>leftJoin</code> + <code>groupBy</code>, what does <code>count(*)</code> report for it?</p>
+  <ol class="opts">
+    <li><button class="opt">0, since nothing joined</button></li>
+    <li><button class="opt">NULL, since columns are null</button></li>
+    <li><button class="opt">The room is left out</button></li>
+    <li><button class="opt">1, the all-NULL joined row</button></li>
+  </ol>
+  <p class="why" hidden>A left join keeps the room with one row of <code>NULL</code> message columns. <code>count(*)</code> counts that row; <code>count(messages.id)</code> skips <code>NULL</code> and says 0.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>You join <code>users</code> onto <code>messages</code> with no <code>select</code>. What's wrong with the resulting models?</p>
+  <ol class="opts">
+    <li><button class="opt">id may be the user's id</button></li>
+    <li><button class="opt">Postgres rejects the query</button></li>
+    <li><button class="opt">The result is a stdClass</button></li>
+    <li><button class="opt">Eager loading is disabled</button></li>
+  </ol>
+  <p class="why" hidden><code>select *</code> returns both tables' columns; for duplicate names the last one wins, so <code>messages.id</code> is overwritten by <code>users.id</code>. Always select qualified columns.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>Why wrap <code>where(a)-&gt;orWhere(b)</code> in a closure on <code>$user-&gt;rooms()</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">Closures make the query faster</button></li>
+    <li><button class="opt">orWhere only works in closures</button></li>
+    <li><button class="opt">To keep the user scope applied</button></li>
+    <li><button class="opt">To avoid ambiguous column names</button></li>
+  </ol>
+  <p class="why" hidden>Without parentheses, <code>scope AND a OR b</code> means <code>(scope AND a) OR b</code>, so <code>b</code> matches rooms outside the user's list. The closure adds the parentheses.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span><em>From 0007:</em> what does <code>with('user:id,name')</code> fix?</p>
+  <ol class="opts">
+    <li><button class="opt">Ambiguous columns in joins</button></li>
+    <li><button class="opt">Mass assignment of user_id</button></li>
+    <li><button class="opt">Missing rows in a left join</button></li>
+    <li><button class="opt">One user query per message</button></li>
+  </ol>
+  <p class="why" hidden>Eager loading replaces N lazy loads with one <code>where id in (…)</code> query, turning N+1 into 2.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span><em>From 0006:</em> <code>DB::table('rooms')</code>. What is <code>DB</code>?</p>
+  <ol class="opts">
+    <li><button class="opt">A model for the default table</button></li>
+    <li><button class="opt">A facade over app('db')</button></li>
+    <li><button class="opt">A global PDO connection</button></li>
+    <li><button class="opt">A static helper class</button></li>
+  </ol>
+  <p class="why" hidden><code>DB</code> is a facade whose accessor is <code>'db'</code>, the database manager in the container.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/eloquent-relationships#querying-relationship-existence">Relationships → Querying relationship existence</a> and <a href="https://laravel.com/docs/13.x/eloquent-relationships#aggregating-related-models">Aggregating related models</a>, then <a href="https://laravel.com/docs/13.x/queries#joins">Query Builder → Joins</a> and <a href="https://laravel.com/docs/13.x/queries#logical-grouping">Logical grouping</a>.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: subquery joins (<code>joinSub</code>), why a join can duplicate parent rows, or when <code>whereIn(…, subquery)</code> beats <code>whereHas</code>. Tell me what experiment B showed for <code>id</code>.</div>
+
+<footer class="next">
+  <a href="0007-relationships-n-plus-one.html">← 0007 Messages, members and N+1</a>
+  <a href="0009-raw-sql.html">0009 Raw SQL, safely →</a>
+</footer>
+</main>
+</body>
+</html>

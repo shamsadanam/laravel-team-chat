@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asking the Database Questions</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/quiz.js" defer></script>
+</head>
+<body>
+<main>
+
+<p class="crumbs"><a href="0004-eloquent-rooms.html">← Lesson 0004</a> · Lesson 0005 · Laravel foundations · bridge lesson (the course uses this but never teaches it) · backbone: <a href="../../02-eloquent/lesson.md">module 02</a></p>
+<h1>Asking the database questions</h1>
+<p class="subtitle">Tinker, the query builder, and the difference between a <em>question</em> and an <em>answer</em>.</p>
+
+<div class="win">
+  <strong>Your win today</strong>
+  You can open tinker, ask your <code>rooms</code> table any question, and predict before pressing Enter whether you'll get a query, a list, one room, or <code>null</code>. You also see the SQL each line sends to Postgres.
+</div>
+
+<p>In lesson 0004 you copied <code>Room::query()-&gt;orderBy('name')-&gt;get([...])</code>.</p>
+<p>Today you learn what each piece of that line does, so you can write your own queries. Every later module depends on it: membership checks, the last 50 messages, unread counts.</p>
+
+<h2>1 · Tinker: a REPL for your app</h2>
+<p>Start it from the project folder:</p>
+<pre>lerd artisan tinker</pre>
+<p>It's like the Node REPL or the browser console, with your whole Laravel app loaded: models, config, and the database connection.</p>
+<p>Anything you can write in a controller, you can try here first.</p>
+<pre>&gt; Room::count()
+= 2
+
+&gt; Room::find(1)-&gt;name
+= "General"</pre>
+<span class="sidenote">Always <code>lerd artisan tinker</code>, never <code>php artisan tinker</code>: only lerd can reach Postgres. Leave with <code>exit</code> or Ctrl+D.</span>
+<p>You can type <code>Room</code> instead of <code>App\Models\Room</code>. Tinker fills in the full name for you. In a real PHP file you still need the <code>use</code> line.</p>
+<p class="callout"><strong>Careful:</strong> tinker talks to your real dev database. <code>create</code>, <code>update</code> and <code>delete</code> happen for real. Today's lesson only reads.</p>
+
+<h2>2 · The one idea: question vs answer</h2>
+<p>Every Eloquent query happens in two stages:</p>
+<ol>
+  <li><strong>Build a question.</strong> Each method adds a condition. Nothing runs yet.</li>
+  <li><strong>Ask it.</strong> One final method sends the SQL and returns results.</li>
+</ol>
+<pre>$q = Room::query();                  // a question, no conditions yet
+$q = $q-&gt;where('slug', 'general');   // still a question
+$q = $q-&gt;orderBy('name');            // still a question
+
+$rooms = $q-&gt;get();                  // ← SQL runs here, and only here</pre>
+<p class="key">Methods that <em>shape</em> the query return a <code>Builder</code> and run nothing. Only the final method talks to Postgres.</p>
+<span class="sidenote">JS analogy: a Builder is a Prisma query before <code>await</code>, or a Knex chain before <code>.then()</code>.</span>
+
+<h3>Methods that build (no SQL)</h3>
+<p><code>query()</code> · <code>where()</code> · <code>orderBy()</code> · <code>latest()</code> · <code>limit()</code> · <code>select()</code></p>
+<p>Each one returns a <code>Builder</code>, so you can keep chaining.</p>
+
+<h3>Methods that ask (SQL runs)</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>You want</th><th>Call</th><th>You get back</th></tr>
+  <tr><td>Many rows</td><td><code>get()</code></td><td>a <code>Collection</code> (may be empty)</td></tr>
+  <tr><td>One row</td><td><code>first()</code>, <code>find($id)</code></td><td>a model, or <code>null</code></td></tr>
+  <tr><td>One row, or a 404</td><td><code>firstOrFail()</code>, <code>findOrFail($id)</code></td><td>a model, or an exception</td></tr>
+  <tr><td>A count</td><td><code>count()</code></td><td>an int</td></tr>
+  <tr><td>Yes or no</td><td><code>exists()</code></td><td>a bool</td></tr>
+  <tr><td>One column's value</td><td><code>value('name')</code></td><td>e.g. <code>"General"</code></td></tr>
+  <tr><td>One column, every row</td><td><code>pluck('name')</code></td><td>a Collection of values</td></tr>
+</table>
+</div>
+
+<h3>Why <code>Room::where()</code> also works</h3>
+<p><code>Room::where(...)</code> and <code>Room::query()-&gt;where(...)</code> do the same thing.</p>
+<p><code>Room</code> has no static <code>where</code> method. PHP falls back to the model's magic <code>__callStatic</code>, which starts a fresh query and forwards the call.</p>
+<p><code>query()</code> just says it out loud. Your editor then knows it's a <code>Builder</code> and can autocomplete, which is why this project prefers it.</p>
+
+<h2>3 · See the SQL</h2>
+<p>A Builder is only a question, so you can <em>print</em> it instead of asking it:</p>
+<pre>&gt; Room::query()-&gt;where('slug', 'general')-&gt;orderBy('name')-&gt;toRawSql()
+= "select * from "rooms" where "slug" = 'general' order by "name" asc"</pre>
+<p>To see what actually ran, turn on the query log:</p>
+<pre>&gt; DB::enableQueryLog();
+&gt; Room::find(1);
+&gt; Room::count();
+&gt; DB::getQueryLog()</pre>
+<p>Each entry shows the SQL with <code>?</code> in place of values, plus a separate <code>bindings</code> list.</p>
+<span class="sidenote">The <code>?</code> is a <em>binding</em>. Values travel separately from the SQL text, which is what protects Eloquent from SQL injection (lesson 0009).</span>
+<p>For real page loads you don't need any of this. lerd records every request's queries: open the lerd dashboard, pick the <code>/rooms</code> request, and open its <strong>queries</strong> lens.</p>
+
+<h2>4 · Three kinds of “nothing found”</h2>
+<p>Each asking method reports “no match” differently. This catches beginners all the time.</p>
+<pre>Room::query()-&gt;where('slug', 'nope')-&gt;get();          // empty Collection (not null)
+Room::query()-&gt;where('slug', 'nope')-&gt;first();        // null
+Room::query()-&gt;where('slug', 'nope')-&gt;firstOrFail();  // throws ModelNotFoundException</pre>
+<div class="compare">
+  <div class="bad">
+    <h4>✗ After get()</h4>
+    <pre>if ($rooms) { … }</pre>
+    <p>Always true. An empty Collection is still an object.</p>
+  </div>
+  <div class="good">
+    <h4>✓ After get()</h4>
+    <pre>if ($rooms-&gt;isEmpty()) { … }</pre>
+    <p>Checks how many items it holds.</p>
+  </div>
+</div>
+<p>After <code>first()</code>, check for <code>null</code> before you read <code>-&gt;name</code>. Otherwise you get “Attempt to read property on null”.</p>
+<p class="callout"><strong>Which one in a controller?</strong><br>
+If a missing row means the URL is wrong, use <code>firstOrFail()</code>. Laravel turns it into a 404, just like route model binding.<br>
+If a missing row is normal (“does this user have a draft?”), use <code>first()</code> and handle <code>null</code>.</p>
+
+<h2>5 · The trap: filtering in PHP instead of SQL</h2>
+<p>A <code>Collection</code> <em>also</em> has <code>where</code>, <code>first</code>, <code>pluck</code> and <code>sortBy</code>. They look identical, but they run in PHP, on rows that have already been loaded.</p>
+<div class="compare">
+  <div class="good">
+    <h4>✓ Postgres filters</h4>
+    <pre>Room::query()
+  -&gt;where('slug', 'general')
+  -&gt;first();</pre>
+    <p>1 row travels from the database.</p>
+  </div>
+  <div class="bad">
+    <h4>✗ PHP filters</h4>
+    <pre>Room::all()
+  -&gt;where('slug', 'general')
+  -&gt;first();</pre>
+    <p><em>Every</em> row travels, then PHP discards most of them.</p>
+  </div>
+</div>
+<p>With 2 rooms you can't tell the difference. With 2 million messages, the second version loads all of them into memory to return one.</p>
+<p class="key">Anything chained after <code>get()</code> or <code>all()</code> runs in PHP. Filter, sort and limit <em>before</em> them.</p>
+<span class="sidenote">In lesson 0002 you used <code>collect($this-&gt;rooms())-&gt;firstWhere(…)</code>. That was correct there: the data was already a PHP array, not a table.</span>
+
+<h2>6 · Do it in tinker</h2>
+<p>Open <code>lerd artisan tinker</code> and work down the list. Before each Enter, say out loud what you expect back.</p>
+
+<h3>Warm-up</h3>
+<ul class="tasks" data-key="0005-warmup">
+  <li><input type="checkbox"><span class="label">Run <code>Room::query()</code> on its own. Read the output: it's a <code>Builder</code>, not rooms.</span></li>
+  <li><input type="checkbox"><span class="label">Add <code>-&gt;get()</code>. Then try <code>-&gt;first()</code>, <code>-&gt;count()</code> and <code>-&gt;pluck('name')</code>.</span></li>
+  <li><input type="checkbox"><span class="label">Print the SQL of <code>Room::query()-&gt;where('slug', 'random')-&gt;orderBy('name')</code> with <code>-&gt;toRawSql()</code>. Remove <code>orderBy</code> and compare.</span></li>
+</ul>
+
+<h3>Experiments</h3>
+<ul class="tasks" data-key="0005-experiments">
+  <li><input type="checkbox"><span class="label"><strong>A · Three kinds of nothing.</strong> Run the three lines from section 4. Note what each returns or throws.</span></li>
+  <li><input type="checkbox"><span class="label"><strong>B · PHP vs SQL.</strong> Run <code>DB::enableQueryLog()</code>, both lines from section 5, then <code>DB::getQueryLog()</code>. Which SQL has a <code>where</code>?</span></li>
+  <li><input type="checkbox"><span class="label"><strong>C · lerd.</strong> Load <code>/rooms</code> in the browser. Find that request in the lerd dashboard and count its queries.</span></li>
+</ul>
+
+<h3>On your own</h3>
+<ul class="tasks" data-key="0005-own">
+  <li><input type="checkbox"><span class="label">From memory: get <em>just the name</em> of the room whose slug is <code>general</code>, as a string. (Hint: the “one column's value” row.)</span></li>
+  <li><input type="checkbox"><span class="label"><strong>Stretch:</strong> rooms whose name contains “an”, newest first. Use <code>where('name', 'ilike', '%an%')</code> and <code>latest()</code>. Why <code>ilike</code> rather than <code>like</code> on Postgres?</span></li>
+</ul>
+
+<h3>If something goes wrong</h3>
+<div class="table-wrap">
+<table>
+  <tr><th>You see</th><th>Do this</th></tr>
+  <tr><td>Class “Room” not found</td><td>The model is newer than Composer's class list. Run <code>lerd composer dump-autoload</code> and restart tinker.</td></tr>
+  <tr><td>Attempt to read property on null</td><td>You read <code>-&gt;name</code> from a <code>first()</code> that found nothing.</td></tr>
+  <tr><td><code>Room::find(1)</code> works but your URLs use slugs</td><td>That's expected. <code>find</code> always uses the primary key, whatever the route uses.</td></tr>
+</table>
+</div>
+
+<h2>7 · Why this matters for Reverb</h2>
+<p>Channel authorization (module 07) asks one question every time someone subscribes: “is this user a member of this room?”</p>
+<p>The right answer is an <code>exists()</code>: a yes or no from Postgres. A <code>get()</code> would load every member's row into PHP just to check one.</p>
+<p>That difference is what keeps the check cheap when a hundred people open a room at once.</p>
+
+<h2>8 · Recall it</h2>
+<p>From memory. The last two questions are from earlier lessons.</p>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span>What does <code>Room::query()-&gt;where('slug', 'general')</code> return, and has SQL run?</p>
+  <ol class="opts">
+    <li><button class="opt">A Room model; one query has run</button></li>
+    <li><button class="opt">A Collection; one query has run</button></li>
+    <li><button class="opt">A Builder; no query has run yet</button></li>
+    <li><button class="opt">An array; the query ran and cached</button></li>
+  </ol>
+  <p class="why" hidden><code>where</code> only adds a condition to the question. SQL runs when you call a terminal method like <code>get()</code>, <code>first()</code> or <code>count()</code>.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span>No room has slug <code>nope</code>. What does <code>Room::query()-&gt;where('slug', 'nope')-&gt;get()</code> return?</p>
+  <ol class="opts">
+    <li><button class="opt">An empty Collection</button></li>
+    <li><button class="opt">null</button></li>
+    <li><button class="opt">false</button></li>
+    <li><button class="opt">It throws an exception</button></li>
+  </ol>
+  <p class="why" hidden><code>get()</code> always returns a Collection, so “nothing” means zero items. Check it with <code>isEmpty()</code>. Only <code>first()</code> / <code>find()</code> return <code>null</code>.</p>
+</div>
+
+<div class="quiz" data-answer="3">
+  <p class="q"><span class="n"></span>Which line makes Postgres do the filtering?</p>
+  <ol class="opts">
+    <li><button class="opt">Room::all()-&gt;where('slug', 'a')</button></li>
+    <li><button class="opt">Room::get()-&gt;firstWhere('slug', 'a')</button></li>
+    <li><button class="opt">collect(Room::all())-&gt;where('slug', 'a')</button></li>
+    <li><button class="opt">Room::query()-&gt;where('slug', 'a')-&gt;get()</button></li>
+  </ol>
+  <p class="why" hidden>Anything chained after <code>all()</code> or <code>get()</code> runs on a Collection in PHP, after every row was loaded. Only the Builder chain puts the <code>where</code> into SQL.</p>
+</div>
+
+<div class="quiz" data-answer="1">
+  <p class="q"><span class="n"></span>In a controller, a missing row means the URL is wrong. Which method fits?</p>
+  <ol class="opts">
+    <li><button class="opt">first(), then return null</button></li>
+    <li><button class="opt">firstOrFail(), which gives a 404</button></li>
+    <li><button class="opt">get(), then check isEmpty()</button></li>
+    <li><button class="opt">exists(), then abort with 500</button></li>
+  </ol>
+  <p class="why" hidden><code>firstOrFail()</code> throws <code>ModelNotFoundException</code>, which Laravel renders as a 404, the same thing route model binding does.</p>
+</div>
+
+<div class="quiz" data-answer="2">
+  <p class="q"><span class="n"></span><em>From 0004:</em> the route is <code>/rooms/{id}</code> but the method is <code>show(Room $room)</code>. What does <code>$room</code> contain?</p>
+  <ol class="opts">
+    <li><button class="opt">The room whose id matches</button></li>
+    <li><button class="opt">Nothing; Laravel returns a 404</button></li>
+    <li><button class="opt">An empty Room with null fields</button></li>
+    <li><button class="opt">The first room in the table</button></li>
+  </ol>
+  <p class="why" hidden>The names don't match, so no binding happens. Laravel builds a plain <code>new Room</code> instead. Lesson 0006 shows exactly which line does that.</p>
+</div>
+
+<div class="quiz" data-answer="0">
+  <p class="q"><span class="n"></span><em>From 0003:</em> where should an app-wide Echo listener (“you were mentioned”) live?</p>
+  <ol class="opts">
+    <li><button class="opt">In the persistent layout</button></li>
+    <li><button class="opt">In every page component</button></li>
+    <li><button class="opt">In HandleInertiaRequests</button></li>
+    <li><button class="opt">In a wrapped layout tag</button></li>
+  </ol>
+  <p class="why" hidden>A persistent layout stays mounted across visits, so its subscription isn't torn down and rebuilt on every click.</p>
+</div>
+<p class="score quiz-score"></p>
+
+<hr>
+
+<h3>Primary source</h3>
+<p>Read <a href="https://laravel.com/docs/13.x/eloquent#retrieving-models">Eloquent → Retrieving models</a> through “Retrieving single models”, then skim <a href="https://laravel.com/docs/13.x/queries">Query Builder</a> for the list of <code>where</code> variants. Keep <a href="https://laravel.com/docs/13.x/collections#available-methods">Collections → Available methods</a> open as a reference, not a read.</p>
+
+<div class="callout ask"><strong>Ask me anything.</strong> For example: when to use <code>find</code> vs <code>firstWhere</code>, what <code>sole()</code> is for, or why <code>pluck</code> exists on both Builder and Collection. Tell me what experiment B's two SQL lines looked like.</div>
+
+<p>The <a href="../reference/laravel-cheatsheet.html">cheat sheet</a> now covers tinker and the query builder.</p>
+
+<footer class="next">
+  <a href="0004-eloquent-rooms.html">← 0004 Rooms that live in Postgres</a>
+  <a href="0006-container-conventions.html">0006 Why it just works →</a>
+</footer>
+</main>
+</body>
+</html>
