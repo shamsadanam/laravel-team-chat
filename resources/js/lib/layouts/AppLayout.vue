@@ -21,7 +21,7 @@ onMounted(() => console.log("AppLayout mounted"));
                 class="border px-2 py-1"
             />
         </header>
-        <main class="p-4">
+        <main class="p-4 grid place-items-center">
             <slot />
         </main>
     </div>

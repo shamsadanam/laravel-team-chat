@@ -1,33 +1,24 @@
 <?php
+
 namespace App\Http\Controllers;
 
-use App\Http\Controllers\Controller;
+use App\Models\Room;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class RoomController extends Controller
 {
-    /**
-     * @return array<int, array{id: int, name: string}>
-     */
-    private function rooms(): array
-    {
-        return [
-            ['id' => 1, 'name' => 'General'],
-            ['id' => 2, 'name' => 'Random'],
-        ];
-    }
-
     public function index(): Response
     {
-        return Inertia::render('rooms/Index', ['rooms' => $this->rooms()]);
+        $rooms = Room::query()->orderBy('name')->get(['id', 'name', 'slug']);
+
+        return Inertia::render('rooms/Index', ['rooms' => $rooms]);
     }
 
-    public function show(string $id): Response {
-
-        $found = collect($this->rooms())->firstWhere('id', (int) $id);
-
-        abort_if($found === null, 404);
-
-        return Inertia::render('rooms/Show', ['room' => $found]);    }
+    public function show(Room $room): Response
+    {
+        return Inertia::render('rooms/Show', [
+            'room' => $room->only('id', 'name', 'slug', 'description'),
+        ]);
+    }
 }
